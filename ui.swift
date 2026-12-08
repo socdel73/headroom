@@ -1,0 +1,353 @@
+import AppKit
+import Combine
+import ServiceManagement
+import SwiftUI
+
+/// Colors de la icona: petroli, escuma i ambre (només per al que s'esborrarà).
+enum Ink {
+    static let petrol = Color(red: 0.035, green: 0.275, blue: 0.31)
+    static let foam = Color(red: 0.86, green: 0.95, blue: 0.93)
+    static let amber = Color(red: 0.96, green: 0.70, blue: 0.20)
+    static let action = Color(nsColor: NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(red: 0.08, green: 0.50, blue: 0.50, alpha: 1) : NSColor(red: 0.03, green: 0.40, blue: 0.43, alpha: 1) })
+}
+
+func totalSpace() -> Int64 {
+    var s = statfs()
+    return statfs("/System/Volumes/Data", &s) == 0 ? max(1, Int64(s.f_blocks) * Int64(s.f_bsize)) : 1
+}
+
+func about(_ group: String) -> (icon: String, text: String) {
+    switch group {
+    case "Paperera": ("trash", "S'esborra per sempre. Revisa-la abans.")
+    case "Memòries cau": ("square.stack.3d.up", "Es tornen a crear. Algunes apps aniran més lentes el primer cop.")
+    case "Xcode": ("hammer", "La pròxima compilació trigarà una mica més.")
+    case "Chrome": ("globe", "Chrome ho torna a baixar si ho necessita.")
+    case "Simuladors": ("iphone", "Versions d'iOS per provar apps. Es poden tornar a baixar.")
+    case "Dades dels simuladors": ("iphone.gen3", "Apps i dades de prova. No es poden recuperar.")
+    case let g where g.hasPrefix("Registres"): ("doc.text", "Historial antic de les apps.")
+    case let g where g.hasPrefix("Temporals"): ("clock", "Fitxers de pas que ja no es fan servir.")
+    default: ("folder", "")
+    }
+}
+
+/// El disc a escala: a baix el que ocupes, en ambre el que marques, a dalt el marge lliure.
+struct Tank: View {
+    let total: Int64, free: Int64, selected: Int64
+    @Environment(\.accessibilityReduceMotion) var still
+    var body: some View {
+        GeometryReader { g in
+            let inset: CGFloat = 13, h = max(0, g.size.height - inset * 2)
+            let used = max(0, total - free), sel = min(selected, used)
+            let usedH = h * CGFloat(used) / CGFloat(total)
+            let selH = sel > 0 ? min(usedH, max(4, h * CGFloat(sel) / CGFloat(total))) : 0
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Ink.foam, lineWidth: 6)
+                VStack(spacing: 0) {
+                    Ink.amber.frame(height: selH)
+                    Ink.foam.frame(height: max(0, usedH - selH))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .padding(inset)
+            }
+            .animation(still ? nil : .spring(duration: 0.55, bounce: 0.15), value: selected)
+            .animation(still ? nil : .spring(duration: 0.9, bounce: 0.1), value: free)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Disc: \(fmt(free)) lliures de \(fmt(total)). Seleccionat per esborrar: \(fmt(selected)).")
+    }
+}
+
+struct Side: View {
+    @ObservedObject var m: Model
+    let total = totalSpace()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(fmt(m.free)).font(.system(size: 32, weight: .bold).width(.expanded))
+                .lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
+            Text("lliures de \(fmt(total))").font(.title3).opacity(0.85)
+            Tank(total: total, free: m.free, selected: m.total).frame(width: 148).frame(maxWidth: .infinity).padding(.vertical, 22)
+            Group {
+                if m.total > 0 {
+                    HStack(spacing: 7) {
+                        RoundedRectangle(cornerRadius: 3).fill(Ink.amber).frame(width: 12, height: 12)
+                        Text("Fins a \(fmt(m.total)) per esborrar")
+                    }
+                } else { Text("No has marcat res") }
+            }.font(.callout).frame(height: 18)
+        }
+        .foregroundStyle(Ink.foam)
+        .padding(EdgeInsets(top: 48, leading: 24, bottom: 24, trailing: 24))
+        .frame(width: 240)
+        .frame(maxHeight: .infinity)
+        .background(Ink.petrol)
+    }
+}
+
+struct GroupRow: View {
+    @ObservedObject var m: Model
+    let name: String, items: [Item]
+    @State var open = false
+    @Environment(\.accessibilityReduceMotion) var still
+    func on(_ i: Item) -> Binding<Bool> {
+        Binding(get: { m.sel.contains(i.id) }, set: { if $0 { m.sel.insert(i.id) } else { m.sel.remove(i.id) } })
+    }
+    var body: some View {
+        let info = about(name)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Toggle(sources: items.map(on), isOn: \.self) { Text("Marca \(name)") }
+                    .toggleStyle(.checkbox).labelsHidden().disabled(m.busy)
+                Button { withAnimation(still ? nil : .snappy(duration: 0.2)) { open.toggle() } } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: info.icon).font(.title3).foregroundStyle(Ink.action).frame(width: 26)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).font(.headline)
+                            Text(info.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        let size = items.reduce(0) { $0 + $1.size }
+                        Text(size == 0 ? "—" : fmt(size)).font(.title3.weight(.medium)).monospacedDigit()
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "Amaga els elements" : "Mostra els elements")
+            }.padding(.vertical, 13)
+            if open {
+                VStack(spacing: 9) {
+                    ForEach(items) { i in
+                        HStack(spacing: 8) {
+                            Toggle(isOn: on(i)) { Text(i.name).lineLimit(1).truncationMode(.middle) }.toggleStyle(.checkbox).disabled(m.busy)
+                            Text(i.note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(i.size == 0 ? "—" : fmt(i.size)).monospacedDigit().foregroundStyle(.secondary)
+                        }.help(i.id)
+                    }
+                }.padding(EdgeInsets(top: 2, leading: 68, bottom: 16, trailing: 22))
+            }
+        }
+    }
+}
+
+struct Main: View {
+    @ObservedObject var m: Model
+    var live = true
+    var openGroup: String?
+    @State var ask = false
+    @State var askTrash = false
+
+    var header: some View {
+        HStack(spacing: 10) {
+            Text("Què vols esborrar?").font(.title2.bold())
+            Spacer()
+            if m.users.count > 1 {
+                Picker("Usuari", selection: $m.user) {
+                    ForEach(m.users) { u in Text(u.uid == getuid() ? "\(u.id) (tu)" : u.id).tag(u.id) }
+                }.labelsHidden().fixedSize().disabled(m.busy).help("Usuari")
+                    .onChange(of: m.user) { Task { await m.switched() } }
+            }
+            Toggle("Simulació", isOn: $m.simulate).toggleStyle(.checkbox).disabled(m.busy).help("Mostra què s'esborraria, sense esborrar res")
+            Button { Task { await m.work(nil) } } label: { Label("Torna a analitzar", systemImage: "arrow.clockwise") }
+                .labelStyle(.iconOnly).disabled(m.busy).help("Torna a analitzar (⌘R)").keyboardShortcut("r")
+        }
+    }
+
+    @ViewBuilder var notices: some View {
+        if !m.access {
+            HStack(spacing: 12) {
+                Image(systemName: "lock.fill").foregroundStyle(Ink.action)
+                Text("Falta l'accés complet al disc. Activa Headroom a la configuració i torna a obrir l'app.").fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Obre la configuració…") { openDiskAccess() }
+            }
+            .padding(12).background(Ink.amber.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
+        }
+        ForEach(m.messages, id: \.self) { t in
+            Label(t, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+    }
+
+    func empty(_ title: String, _ text: String) -> some View {
+        VStack(spacing: 8) {
+            Text(title).font(.title3.bold())
+            Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 340)
+        }
+    }
+
+    @ViewBuilder var content: some View {
+        if m.items.isEmpty {
+            VStack(spacing: 18) {
+                if m.busy {
+                    ProgressView()
+                    Text(m.progress != nil ? "Esborrant…" : "Analitzant…").foregroundStyle(.secondary)
+                } else if !m.isMe && !m.scanned {
+                    empty("Fitxers de \(m.user)", "Per analitzar-los, macOS et demanarà la contrasenya d'un administrador.")
+                    Button("Analitza \(m.user)…") { Task { await m.work(nil) } }.buttonStyle(.borderedProminent).tint(Ink.action)
+                } else if m.scanned {
+                    empty("No hi ha res per esborrar", "Headroom no ha trobat fitxers prescindibles. Torna-hi d'aquí a uns dies.")
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(m.groups, id: \.0) { g, items in
+                        GroupRow(m: m, name: g, items: items, open: g == openGroup)
+                        Divider()
+                    }
+                }.padding(.trailing, 4)
+            }
+        }
+    }
+
+    @ViewBuilder var footer: some View {
+        if m.progress != nil {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ProgressView(value: Double(min(m.count, max(m.expected, 1))), total: Double(max(m.expected, 1))).tint(Ink.action)
+                    Text("\(m.count.formatted()) de prop de \(m.expected.formatted()) fitxers").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                }
+                Button(m.stopping ? "Aturant…" : "Atura") { m.stop() }.disabled(m.stopping)
+            }
+        } else {
+            HStack(spacing: 10) {
+                Button("Marca-ho tot") { m.sel = Set(m.items.map(\.id)) }.disabled(m.busy || m.items.isEmpty)
+                Button("Desmarca-ho tot") { m.sel = [] }.disabled(m.busy || m.sel.isEmpty)
+                Spacer()
+                if m.busy && !m.items.isEmpty { ProgressView().controlSize(.small) }
+                if m.isMe { Button("Buida la Paperera…") { askTrash = true }.disabled(m.busy || m.simulate) }
+                Button(m.simulate ? "Simula" : "Allibera espai…") { if m.simulate { m.simulateNow() } else { ask = true } }
+                    .buttonStyle(.borderedProminent).tint(Ink.action).disabled(m.busy || m.sel.isEmpty)
+            }.controlSize(.large)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Side(m: m)
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                notices
+                content.frame(maxHeight: .infinity)
+                footer.frame(minHeight: 34)
+            }
+            .padding(EdgeInsets(top: 34, leading: 28, bottom: 22, trailing: 24))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .ignoresSafeArea()
+        .frame(minWidth: 860, minHeight: 560)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.access = hasDiskAccess() }
+        .task { if live && m.isMe { await m.work(nil) } }
+        .onAppear { if live { NSApp.setActivationPolicy(.regular) } }
+        .onDisappear { if live { NSApp.setActivationPolicy(.accessory) } }
+        .alert("Vols buidar tota la Paperera?", isPresented: $askTrash) {
+            Button("Cancel·la", role: .cancel) {}
+            Button("Buida la Paperera", role: .destructive) { Task { await m.emptyTrash() } }
+        } message: { Text("S'esborrarà definitivament tot el que hi ha, inclosa la Paperera dels discos externs connectats.") }
+        .alert("Vols esborrar \(m.sel.count) elements de \(m.user)?", isPresented: $ask) {
+            Button("Cancel·la", role: .cancel) {}
+            Button("Allibera espai", role: .destructive) { Task { await m.work(m.sel) } }
+        } message: { Text("S'esborraran definitivament fins a \(fmt(m.total)).") }
+    }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+    func applicationDidFinishLaunching(_ n: Notification) {
+        // En iniciar sessió, només la icona de la barra superior.
+        let e = NSAppleEventManager.shared().currentAppleEvent
+        if e?.eventID == AEEventID(kAEOpenApplication),
+           e?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem) {
+            DispatchQueue.main.async { NSApp.windows.filter { $0.canBecomeMain }.forEach { $0.close() } }
+        }
+    }
+}
+
+struct BarPanel: View {
+    @ObservedObject var m: Model
+    @Environment(\.openWindow) var openWindow
+    @Environment(\.dismiss) var dismiss
+    @State var login = SMAppService.mainApp.status == .enabled
+    let total = totalSpace()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(fmt(m.free)) lliures").font(.title2.bold())
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Ink.action.opacity(0.18))
+                        Capsule().fill(Ink.action).frame(width: g.size.width * CGFloat(total - m.free) / CGFloat(total))
+                    }
+                }.frame(height: 8).accessibilityHidden(true)
+                Text("\(fmt(total - m.free)) ocupats de \(fmt(total))").font(.callout).foregroundStyle(.secondary)
+            }
+            Button {
+                NSApp.setActivationPolicy(.regular)
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+                dismiss()
+            } label: { Text("Obre Headroom").frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent).tint(Ink.action).controlSize(.large)
+            HStack {
+                Toggle("Obre en iniciar sessió", isOn: Binding(get: { login }, set: { on in
+                    do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
+                    catch { m.messages = ["No s'ha pogut canviar l'inici automàtic: \(error.localizedDescription)"] }
+                    login = SMAppService.mainApp.status == .enabled
+                    if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                })).toggleStyle(.checkbox)
+                Spacer()
+                Button("Surt") { NSApp.terminate(nil) }.disabled(m.busy)
+            }
+        }.padding(16).frame(width: 290)
+    }
+}
+
+struct Headroom: App {
+    @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+    @StateObject var m = Model()
+    let tick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+    var body: some Scene {
+        Window("Headroom", id: "main") { Main(m: m) }
+            .windowStyle(.hiddenTitleBar).defaultSize(width: 920, height: 620)
+        MenuBarExtra { BarPanel(m: m) } label: {
+            Label("\(m.free / 1_000_000_000) GB", systemImage: "internaldrive").labelStyle(.titleAndIcon)
+                .onReceive(tick) { _ in m.free = freeSpace() }
+        }.menuBarExtraStyle(.window)
+    }
+}
+
+#if SNAPSHOT
+@MainActor func snapshots(_ dir: String) {
+    _ = NSApplication.shared
+    func shot(_ v: some View, _ size: NSSize, dark: Bool, _ name: String) {
+        let w = NSWindow(contentRect: NSRect(origin: .init(x: -5000, y: -5000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let h = NSHostingView(rootView: v); h.frame = NSRect(origin: .zero, size: size)
+        w.contentView = h; w.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        let r = h.bitmapImageRepForCachingDisplay(in: h.bounds)!
+        h.cacheDisplay(in: h.bounds, to: r)
+        try! r.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+        w.orderOut(nil)
+    }
+    func item(_ g: String, _ n: String, _ s: Int64, _ safe: Bool = true, _ note: String = "") -> Item {
+        Item(id: g + n, group: g, name: n, kind: .path(URL(fileURLWithPath: "/inexistent")), size: s, safe: safe, note: note)
+    }
+    let a = Model()
+    a.users = [Account(id: NSUserName(), uid: getuid())]
+    a.items = [item("Memòries cau", "Safari · com.apple.Safari", 1_670_000_000), item("Memòries cau", "com.google.antigravity", 386_000_000),
+               item("Memòries cau", "Homebrew", 42_000_000), item("Chrome", "Components descarregats", 1_260_000_000, true, "es tornen a baixar"),
+               item("Chrome", "Veu per a subtítols", 1_060_000_000, false, "es torna a baixar si cal"), item("Xcode", "Compilador clang", 323_000_000),
+               item("Simuladors", "iOS 27.2 (24B8117)", 8_320_000_000, false), item("Paperera", "Untitled Project", 53_000, false, "irrecuperable")]
+    a.sel = Set(a.items.filter(\.safe).map(\.id)); a.scanned = true; a.access = true
+    let size = NSSize(width: 920, height: 620)
+    shot(Main(m: a, live: false, openGroup: "Chrome"), size, dark: false, "clar")
+    shot(Main(m: a, live: false, openGroup: "Chrome"), size, dark: true, "fosc")
+    shot(BarPanel(m: a), NSSize(width: 290, height: 190), dark: false, "menu")
+    a.access = false; a.messages = ["Chrome és obert: tanca'l i torna a analitzar per incloure'n els fitxers."]
+    a.busy = true; a.count = 12_345; a.expected = 40_000; a.progress = Progress(dir: URL(fileURLWithPath: "/inexistent"))
+    shot(Main(m: a, live: false), NSSize(width: 860, height: 560), dark: false, "progres")
+}
+#endif
