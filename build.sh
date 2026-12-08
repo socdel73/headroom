@@ -13,7 +13,7 @@ mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$W/icon.iconset"
 swiftc icon.swift -o "$W/icon" && "$W/icon" "$W/icon.iconset"
 iconutil -c icns "$W/icon.iconset" -o "$A/Contents/Resources/Headroom.icns"
 for arch in arm64 x86_64; do
-  swiftc -O -swift-version 5 -target "$arch-apple-macos14.0" main.swift ui.swift -o "$W/$arch"
+  swiftc -O -swift-version 5 -target "$arch-apple-macos14.0" main.swift ui.swift explorer.swift -o "$W/$arch"
 done
 lipo -create "$W/arm64" "$W/x86_64" -output "$A/Contents/MacOS/Headroom"
 cat > "$A/Contents/Info.plist" <<'P'
@@ -25,7 +25,7 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>studio.local.headroom</string>
 <key>CFBundleName</key><string>Headroom</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSAppleEventsUsageDescription</key><string>Headroom demana al Finder que buidi la Paperera.</string>
 <key>NSHighResolutionCapable</key><true/>

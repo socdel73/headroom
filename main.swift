@@ -427,6 +427,8 @@ if worker != nil {
     }
     (rep.items, rep.warnings) = scan()
     print(encode(rep))
+} else if CommandLine.arguments.contains("--volumes") {
+    externalVolumes().forEach { print($0.name, fmt($0.space.free), "lliures de", fmt($0.space.total)) }
 } else if CommandLine.arguments.contains("--users") {
     accounts().forEach { print($0.id, $0.uid) }
 } else if CommandLine.arguments.contains("--scan") {
@@ -484,6 +486,21 @@ if worker != nil {
     if case .failed = removeTree(locked, nil, &n) {} else { fatalError("havia de fallar") }
     precondition(fm.fileExists(atPath: locked.appendingPathComponent("f").path))
     chmod(locked.path, 0o755)
+    // Paperera d'un disc: només els elements confirmats, i mai a través d'un enllaç.
+    let bin = b.appendingPathComponent("disc/.Trashes/\(getuid())"), vol = b.appendingPathComponent("disc")
+    try! fm.createDirectory(at: bin, withIntermediateDirectories: true)
+    for k in ["a", "b"] { fm.createFile(atPath: bin.appendingPathComponent(k).path, contents: Data(count: 5000)) }
+    try! fm.createSymbolicLink(at: bin.appendingPathComponent("enllac"), withDestinationURL: real)
+    precondition(trashItems(in: vol).count == 3)
+    let ok = emptyTrash(of: vol, confirmed: [bin.appendingPathComponent("a").path, bin.appendingPathComponent("enllac").path], nil)
+    precondition(ok.0 == 2 && trashItems(in: vol).map(\.name) == ["b"])
+    precondition(fm.fileExists(atPath: real.appendingPathComponent("f").path))
+    let fake = b.appendingPathComponent("fals")
+    try! fm.createDirectory(at: fake, withIntermediateDirectories: true)
+    try! fm.createSymbolicLink(at: fake.appendingPathComponent(".Trashes"), withDestinationURL: vol.appendingPathComponent(".Trashes"))
+    precondition(trashItems(in: fake).isEmpty)
+    let ts = treeSize(real)!
+    precondition(ts.size >= 10000 && !ts.partial)
     pr.remove()
     try! fm.removeItem(at: b)
     print("Accés complet:", hasDiskAccess())

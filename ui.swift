@@ -61,15 +61,24 @@ struct Tank: View {
 
 struct Side: View {
     @ObservedObject var m: Model
-    let total = totalSpace()
+    @ObservedObject var x: Explorer
     var body: some View {
+        let space = x.volume?.space ?? (total: totalSpace(), free: m.free)
+        let total = space.total, free = space.free
         VStack(alignment: .leading, spacing: 0) {
-            Text(fmt(m.free)).font(.system(size: 32, weight: .bold).width(.expanded))
+            if !x.volumes.isEmpty {
+                Picker("Disc", selection: Binding(get: { x.volume }, set: { x.choose($0) })) {
+                    Text("Disc de sistema").tag(Volume?.none)
+                    ForEach(x.volumes) { v in Text(v.name).tag(Volume?.some(v)) }
+                }.labelsHidden().environment(\.colorScheme, .dark).disabled(m.busy || x.progress != nil).padding(.bottom, 16)
+            }
+            Text(fmt(free)).font(.system(size: 32, weight: .bold).width(.expanded))
                 .lineLimit(1).minimumScaleFactor(0.6).contentTransition(.numericText())
             Text("lliures de \(fmt(total))").font(.title3).opacity(0.85)
-            Tank(total: total, free: m.free, selected: m.total).frame(width: 148).frame(maxWidth: .infinity).padding(.vertical, 22)
+            Tank(total: total, free: free, selected: x.volume == nil ? m.total : 0).frame(width: 148).frame(maxWidth: .infinity).padding(.vertical, 22)
             Group {
-                if m.total > 0 {
+                if x.volume != nil { Text("\(fmt(max(0, total - free))) ocupats") }
+                else if m.total > 0 {
                     HStack(spacing: 7) {
                         RoundedRectangle(cornerRadius: 3).fill(Ink.amber).frame(width: 12, height: 12)
                         Text("Fins a \(fmt(m.total)) per esborrar")
@@ -133,6 +142,7 @@ struct GroupRow: View {
 
 struct Main: View {
     @ObservedObject var m: Model
+    @ObservedObject var x: Explorer
     var live = true
     var openGroup: String?
     @State var ask = false
@@ -225,12 +235,16 @@ struct Main: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Side(m: m)
-            VStack(alignment: .leading, spacing: 14) {
-                header
-                notices
-                content.frame(maxHeight: .infinity)
-                footer.frame(minHeight: 34)
+            Side(m: m, x: x)
+            Group {
+                if x.volume != nil { ExplorerView(x: x, m: m) } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        header
+                        notices
+                        content.frame(maxHeight: .infinity)
+                        footer.frame(minHeight: 34)
+                    }
+                }
             }
             .padding(EdgeInsets(top: 34, leading: 28, bottom: 22, trailing: 24))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -239,9 +253,13 @@ struct Main: View {
         .ignoresSafeArea()
         .frame(minWidth: 860, minHeight: 560)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.access = hasDiskAccess() }
+        .task { if live { await x.reloadVolumes() } }
         .task { if live && m.isMe { await m.work(nil) } }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in if live { Task { await x.reloadVolumes() } } }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in if live { Task { await x.reloadVolumes() } } }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willUnmountNotification)) { _ in x.cancel() }
         .onAppear { if live { NSApp.setActivationPolicy(.regular) } }
-        .onDisappear { if live { NSApp.setActivationPolicy(.accessory) } }
+        .onDisappear { x.cancel(); if live { NSApp.setActivationPolicy(.accessory) } }
         .alert("Vols buidar tota la Paperera?", isPresented: $askTrash) {
             Button("Cancel·la", role: .cancel) {}
             Button("Buida la Paperera", role: .destructive) { Task { await m.emptyTrash() } }
@@ -267,6 +285,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
 struct BarPanel: View {
     @ObservedObject var m: Model
+    @ObservedObject var x: Explorer
     @Environment(\.openWindow) var openWindow
     @Environment(\.dismiss) var dismiss
     @State var login = SMAppService.mainApp.status == .enabled
@@ -298,7 +317,7 @@ struct BarPanel: View {
                     if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
                 })).toggleStyle(.checkbox)
                 Spacer()
-                Button("Surt") { NSApp.terminate(nil) }.disabled(m.busy)
+                Button("Surt") { NSApp.terminate(nil) }.disabled(m.busy || x.progress != nil)
             }
         }.padding(16).frame(width: 290)
     }
@@ -307,11 +326,12 @@ struct BarPanel: View {
 struct Headroom: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     @StateObject var m = Model()
+    @StateObject var x = Explorer()
     let tick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     var body: some Scene {
-        Window("Headroom", id: "main") { Main(m: m) }
+        Window("Headroom", id: "main") { Main(m: m, x: x) }
             .windowStyle(.hiddenTitleBar).defaultSize(width: 920, height: 620)
-        MenuBarExtra { BarPanel(m: m) } label: {
+        MenuBarExtra { BarPanel(m: m, x: x) } label: {
             Label("\(m.free / 1_000_000_000) GB", systemImage: "internaldrive").labelStyle(.titleAndIcon)
                 .onReceive(tick) { _ in m.free = freeSpace() }
         }.menuBarExtraStyle(.window)
@@ -335,7 +355,9 @@ struct Headroom: App {
     func item(_ g: String, _ n: String, _ s: Int64, _ safe: Bool = true, _ note: String = "") -> Item {
         Item(id: g + n, group: g, name: n, kind: .path(URL(fileURLWithPath: "/inexistent")), size: s, safe: safe, note: note)
     }
-    let a = Model()
+    let a = Model(), x = Explorer()
+    let vol = Volume(url: URL(fileURLWithPath: "/"), name: "Disc extern")
+    x.volumes = [vol]
     a.users = [Account(id: NSUserName(), uid: getuid())]
     a.items = [item("Memòries cau", "Safari · com.apple.Safari", 1_670_000_000), item("Memòries cau", "com.google.antigravity", 386_000_000),
                item("Memòries cau", "Homebrew", 42_000_000), item("Chrome", "Components descarregats", 1_260_000_000, true, "es tornen a baixar"),
@@ -343,11 +365,17 @@ struct Headroom: App {
                item("Simuladors", "iOS 27.2 (24B8117)", 8_320_000_000, false), item("Paperera", "Untitled Project", 53_000, false, "irrecuperable")]
     a.sel = Set(a.items.filter(\.safe).map(\.id)); a.scanned = true; a.access = true
     let size = NSSize(width: 920, height: 620)
-    shot(Main(m: a, live: false, openGroup: "Chrome"), size, dark: false, "clar")
-    shot(Main(m: a, live: false, openGroup: "Chrome"), size, dark: true, "fosc")
-    shot(BarPanel(m: a), NSSize(width: 290, height: 190), dark: false, "menu")
+    shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: false, "clar")
+    shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: true, "fosc")
+    shot(BarPanel(m: a, x: x), NSSize(width: 290, height: 190), dark: false, "menu")
+    x.volume = vol; x.dir = vol.url.appendingPathComponent("Arxiu")
+    x.entries = [("Vídeos", 412_000_000_000), ("Fotos", 233_000_000_000), ("Projectes", 88_000_000_000), ("Música", 41_000_000_000)].map { Entry(url: x.dir!.appendingPathComponent($0.0), isDir: true, size: $0.1) }
+        + [Entry(url: x.dir!.appendingPathComponent("copia.zip"), isDir: false, size: 12_000_000_000), Entry(url: x.dir!.appendingPathComponent("Documents"), isDir: true)]
+    x.scanning = true; x.trash = [item("Paperera", "antic", 2_400_000_000, false)]
+    shot(Main(m: a, x: x, live: false), size, dark: false, "extern")
+    x.volume = nil
     a.access = false; a.messages = ["Chrome és obert: tanca'l i torna a analitzar per incloure'n els fitxers."]
     a.busy = true; a.count = 12_345; a.expected = 40_000; a.progress = Progress(dir: URL(fileURLWithPath: "/inexistent"))
-    shot(Main(m: a, live: false), NSSize(width: 860, height: 560), dark: false, "progres")
+    shot(Main(m: a, x: x, live: false), NSSize(width: 860, height: 560), dark: false, "progres")
 }
 #endif
