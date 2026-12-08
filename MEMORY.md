@@ -3,6 +3,7 @@
 ## Espai en disc
 
 - **Les mides poden enganyar.** Chrome deixa còpies `code_sign_clone` que semblen ocupar desenes de GB, però són clons APFS. Per això es mostra «fins a» i, després d'esborrar, l'espai real guanyat.
+- **Chrome torna a baixar components i el model d'IA** després d'esborrar-los. L'espai guanyat pot no durar si no es desactiva l'opció a Chrome.
 - **No es toca el que gestiona macOS:** `AssetsV2`, actualitzacions pendents ni registres del sistema.
 - **Les versions d'iOS s'esborren amb `simctl`**, mai a mà.
 
@@ -12,7 +13,13 @@
 - **Centenars de milers de fitxers petits triguen minuts.** Sense progrés, l'app sembla penjada.
 - **Les memòries cau dels contenidors surten desmarcades** (menys Safari): algunes apps hi guarden contingut baixat.
 - **Les apps obertes es detecten per nom i identificador.** És prudent, però no veu tots els processos de Terminal. `npx` es comprova a part perquè el poden fer servir servidors MCP.
-- **Discos externs:** només consulta i Paperera, perquè no es pot saber quins fitxers personals sobren. Se n'exclouen els de xarxa (lents) i els de Time Machine.
+
+## Explorador
+
+- **Només consulta i Paperera**, perquè no es pot saber quins fitxers personals sobren.
+- **Discos exclosos:** xarxa (lents), Time Machine i només lectura.
+- **El disc de sistema s'explora des de `/System/Volumes/Data`**, no des de `/`: com que no se surt del volum, des de `/` es perdrien carpetes com `AssetsV2`. Les rutes es tradueixen abans d'obrir el Finder.
+- **Les mides compten els clons sencers**, i poden superar l'espai real.
 
 ## Permisos i signatura
 
@@ -25,5 +32,6 @@
 
 ## Disseny
 
+- **La taula de neteja agrupa per categories desplegables** i té la columna «Si l'esborres», perquè es vegi la conseqüència abans de marcar.
 - **El dipòsit de la icona és l'element central:** el disc a escala. L'ambre és per al que s'esborrarà.
 - **Sense `-target`, `swiftc` exigeix la versió de macOS del Mac que compila**, digui el que digui `Info.plist`.

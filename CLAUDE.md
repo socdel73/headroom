@@ -7,8 +7,8 @@ Llegeix `STATUS.md` abans de començar i `MEMORY.md` abans de canviar l'esborrat
 ## Fitxers
 
 - `main.swift`: anàlisi, esborrat, usuaris, `Model`, proves i entrada del programa.
-- `ui.swift`: finestra, panell de la barra superior i captures (`-D SNAPSHOT`).
-- `explorer.swift`: explorador de discos externs.
+- `ui.swift`: finestra, taula de neteja, panell de la barra superior i captures (`-D SNAPSHOT`).
+- `explorer.swift`: explorador del disc de sistema i dels externs, i cel·les comunes de les taules.
 - `icon.swift`: genera la icona durant la compilació.
 
 ## Ordres
@@ -35,7 +35,8 @@ swiftc -swift-version 5 -D SNAPSHOT -target arm64-apple-macos14.0 main.swift ui.
 - Res no s'esborra sense confirmació, i només el que l'usuari ha triat i una anàlisi nova torna a trobar.
 - No segueixis enllaços ni surtis del disc. Tota ruta nova passa per `allowed()`.
 - Un element nou va desmarcat (`safe: false`) si pot contenir dades que no es regeneren.
-- Als discos externs només es pot esborrar la Paperera de l'usuari.
+- A l'explorador, sigui quin sigui el disc, només es pot esborrar la Paperera de l'usuari.
+- Tots els discos comparteixen el mateix disseny de taula, ordenable per columnes.
 - El mode `--worker` ha de renunciar a root abans de llegir o esborrar res.
 - No cridis `xcrun`: en Macs sense Xcode fa sortir un avís. Fes servir `simctl()`.
 - Abans de tancar o instal·lar Headroom, comprova que no hi hagi cap neteja: processos `Headroom --worker` o carpetes `/private/tmp/headroom-*`.
