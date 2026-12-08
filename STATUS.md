@@ -1,12 +1,13 @@
 # Estat
 
-Actualitzat: 8 de desembre de 2026. Versió 1.1 (beta), repositori privat.
+Actualitzat: 8 de desembre de 2026. Versió 1.3 (beta), repositori privat.
 
 ## Fet
 
 - Anàlisi i neteja per categories, amb confirmació, simulació, progrés i aturada.
 - Usuaris separats. Cal contrasenya d'administrador per als altres usuaris.
-- Explorador de discos externs, amb buidatge de la Paperera de cada disc.
+- Neteja en taula ordenable, amb categories desplegables.
+- Explorador del disc de sistema i dels externs en taula ordenable per nom, mida, data i tipus, amb buidatge de la Paperera de cada disc.
 - Finestra nova, icona i panell a la barra superior.
 - Binari universal per a macOS 14 o posterior, i DMG amb signatura anònima.
 

@@ -22,9 +22,9 @@ App de macOS per alliberar espai al disc de sistema. Analitza, et deixa triar i 
 
 La mida és una estimació màxima: els clons APFS poden ocupar menys del que sembla.
 
-## Discos externs
+## Explorar discos
 
-Tria un disc a dalt a l'esquerra per veure quines carpetes ocupen més. Headroom només hi pot buidar la teva Paperera; la resta es gestiona des del Finder. No mostra els discos de xarxa ni els de Time Machine.
+Tria un disc a dalt a l'esquerra per veure quines carpetes ocupen més. Al disc de sistema, prem «Explora». Headroom només hi pot buidar la teva Paperera; la resta es gestiona des del Finder. No mostra els discos de xarxa ni els de Time Machine.
 
 ## Com et protegeix
 

@@ -43,6 +43,7 @@ struct Item: Identifiable, Sendable, Codable {
     let safe: Bool          // marcat per defecte
     let note: String
     var count = 1
+    var modified: Date?
 }
 
 struct Report: Codable, Sendable {
@@ -145,7 +146,7 @@ func scan() -> (items: [Item], warnings: [String]) {
         let (s, d, n) = measure(u)
         if minAge > 0 && Date().timeIntervalSince(d) < minAge * day { return }
         if s < 1_000_000 && g != "Paperera" { return }
-        r.append(Item(id: u.path, group: g, name: name ?? u.lastPathComponent, kind: .path(u), size: showClone ? 0 : s, safe: safe, note: note, count: n))
+        r.append(Item(id: u.path, group: g, name: name ?? u.lastPathComponent, kind: .path(u), size: showClone ? 0 : s, safe: safe, note: note, count: n, modified: d))
     }
     let lib = home.appendingPathComponent("Library")
 
@@ -487,7 +488,7 @@ if worker != nil {
     precondition(fm.fileExists(atPath: locked.appendingPathComponent("f").path))
     chmod(locked.path, 0o755)
     // Paperera d'un disc: només els elements confirmats, i mai a través d'un enllaç.
-    let bin = b.appendingPathComponent("disc/.Trashes/\(getuid())"), vol = b.appendingPathComponent("disc")
+    let bin = b.appendingPathComponent("disc/.Trashes/\(getuid())"), vol = Volume(url: b.appendingPathComponent("disc"), name: "disc")
     try! fm.createDirectory(at: bin, withIntermediateDirectories: true)
     for k in ["a", "b"] { fm.createFile(atPath: bin.appendingPathComponent(k).path, contents: Data(count: 5000)) }
     try! fm.createSymbolicLink(at: bin.appendingPathComponent("enllac"), withDestinationURL: real)
@@ -497,8 +498,8 @@ if worker != nil {
     precondition(fm.fileExists(atPath: real.appendingPathComponent("f").path))
     let fake = b.appendingPathComponent("fals")
     try! fm.createDirectory(at: fake, withIntermediateDirectories: true)
-    try! fm.createSymbolicLink(at: fake.appendingPathComponent(".Trashes"), withDestinationURL: vol.appendingPathComponent(".Trashes"))
-    precondition(trashItems(in: fake).isEmpty)
+    try! fm.createSymbolicLink(at: fake.appendingPathComponent(".Trashes"), withDestinationURL: vol.url.appendingPathComponent(".Trashes"))
+    precondition(trashItems(in: Volume(url: fake, name: "fals")).isEmpty)
     let ts = treeSize(real)!
     precondition(ts.size >= 10000 && !ts.partial)
     pr.remove()

@@ -67,7 +67,7 @@ struct Side: View {
         let total = space.total, free = space.free
         VStack(alignment: .leading, spacing: 0) {
             if !x.volumes.isEmpty {
-                Picker("Disc", selection: Binding(get: { x.volume }, set: { x.choose($0) })) {
+                Picker("Disc", selection: Binding(get: { x.volume?.isSystem == true ? nil : x.volume }, set: { x.choose($0) })) {
                     Text("Disc de sistema").tag(Volume?.none)
                     ForEach(x.volumes) { v in Text(v.name).tag(Volume?.some(v)) }
                 }.labelsHidden().environment(\.colorScheme, .dark).disabled(m.busy || x.progress != nil).padding(.bottom, 16)
@@ -94,47 +94,54 @@ struct Side: View {
     }
 }
 
-struct GroupRow: View {
+struct CleanRow: Identifiable {
+    let id: String, name: String, icon: String, info: String
+    let items: [Item]
+    var children: [CleanRow] = []
+    var size: Int64 { items.reduce(0) { $0 + $1.size } }
+    var modified: Date? { items.compactMap(\.modified).max() }
+    var sortDate: Date { modified ?? .distantPast }
+}
+
+struct CleanTable: View {
     @ObservedObject var m: Model
-    let name: String, items: [Item]
-    @State var open = false
-    @Environment(\.accessibilityReduceMotion) var still
+    @State var open: Set<String> = []
+    @State var selection: String?
+    @State var order = [KeyPathComparator(\CleanRow.size, order: .reverse)]
+
+    var rows: [CleanRow] {
+        m.groups.map { g, items in
+            let info = about(g)
+            return CleanRow(id: "grup:" + g, name: g, icon: info.icon, info: info.text, items: items,
+                            children: items.map { CleanRow(id: $0.id, name: $0.name, icon: "", info: $0.note.isEmpty ? info.text : $0.note, items: [$0]) }.sorted(using: order))
+        }.sorted(using: order)
+    }
     func on(_ i: Item) -> Binding<Bool> {
         Binding(get: { m.sel.contains(i.id) }, set: { if $0 { m.sel.insert(i.id) } else { m.sel.remove(i.id) } })
     }
     var body: some View {
-        let info = about(name)
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Toggle(sources: items.map(on), isOn: \.self) { Text("Marca \(name)") }
-                    .toggleStyle(.checkbox).labelsHidden().disabled(m.busy)
-                Button { withAnimation(still ? nil : .snappy(duration: 0.2)) { open.toggle() } } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: info.icon).font(.title3).foregroundStyle(Ink.action).frame(width: 26)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name).font(.headline)
-                            Text(info.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        let size = items.reduce(0) { $0 + $1.size }
-                        Text(size == 0 ? "—" : fmt(size)).font(.title3.weight(.medium)).monospacedDigit()
-                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(open ? "Amaga els elements" : "Mostra els elements")
-            }.padding(.vertical, 13)
-            if open {
-                VStack(spacing: 9) {
-                    ForEach(items) { i in
-                        HStack(spacing: 8) {
-                            Toggle(isOn: on(i)) { Text(i.name).lineLimit(1).truncationMode(.middle) }.toggleStyle(.checkbox).disabled(m.busy)
-                            Text(i.note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(i.size == 0 ? "—" : fmt(i.size)).monospacedDigit().foregroundStyle(.secondary)
-                        }.help(i.id)
+        let rows = rows, top = max(1, rows.map(\.size).max() ?? 1)
+        VStack(alignment: .leading, spacing: 8) {
+            Table(of: CleanRow.self, selection: $selection, sortOrder: $order) {
+                TableColumn("Nom", value: \.name, comparator: .localizedStandard) { r in
+                    HStack(spacing: 7) {
+                        Toggle(sources: r.items.map(on), isOn: \.self) { Text("Marca \(r.name)") }.toggleStyle(.checkbox).labelsHidden().disabled(m.busy)
+                        if !r.icon.isEmpty { Image(systemName: r.icon).foregroundStyle(Ink.action).frame(width: 18) }
+                        Text(r.name).fontWeight(r.icon.isEmpty ? .regular : .semibold).lineLimit(1).truncationMode(.middle)
+                    }.help(r.items.count == 1 ? r.items[0].id : r.name)
+                }.width(min: 190, ideal: 250)
+                TableColumn("Mida", value: \.size) { r in SizeCell(size: r.size, top: top) }.width(min: 120, ideal: 130)
+                TableColumn("Data de modificació", value: \.sortDate) { r in Text(fmtDate(r.modified)).foregroundStyle(.secondary).lineLimit(1) }.width(min: 110, ideal: 135)
+                TableColumn("Si l'esborres", value: \.info, comparator: .localizedStandard) { r in Text(r.info).foregroundStyle(.secondary).lineLimit(1).help(r.info) }.width(min: 90, ideal: 170)
+            } rows: {
+                ForEach(rows) { r in
+                    DisclosureTableRow(r, isExpanded: Binding(get: { open.contains(r.id) }, set: { if $0 { open.insert(r.id) } else { open.remove(r.id) } })) {
+                        ForEach(r.children) { TableRow($0) }
                     }
-                }.padding(EdgeInsets(top: 2, leading: 68, bottom: 16, trailing: 22))
+                }
+            }
+            if let r = (rows + rows.flatMap(\.children)).first(where: { $0.id == selection }) {
+                Label(r.info, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -158,6 +165,7 @@ struct Main: View {
                 }.labelsHidden().fixedSize().disabled(m.busy).help("Usuari")
                     .onChange(of: m.user) { Task { await m.switched() } }
             }
+            ModePicker(m: m, x: x)
             Toggle("Simulació", isOn: $m.simulate).toggleStyle(.checkbox).disabled(m.busy).help("Mostra què s'esborraria, sense esborrar res")
             Button { Task { await m.work(nil) } } label: { Label("Torna a analitzar", systemImage: "arrow.clockwise") }
                 .labelStyle(.iconOnly).disabled(m.busy).help("Torna a analitzar (⌘R)").keyboardShortcut("r")
@@ -200,14 +208,7 @@ struct Main: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(m.groups, id: \.0) { g, items in
-                        GroupRow(m: m, name: g, items: items, open: g == openGroup)
-                        Divider()
-                    }
-                }.padding(.trailing, 4)
-            }
+            CleanTable(m: m, open: openGroup.map { ["grup:" + $0] } ?? [])
         }
     }
 
@@ -251,7 +252,7 @@ struct Main: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .ignoresSafeArea()
-        .frame(minWidth: 860, minHeight: 560)
+        .frame(minWidth: 960, minHeight: 560)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.access = hasDiskAccess() }
         .task { if live { await x.reloadVolumes() } }
         .task { if live && m.isMe { await m.work(nil) } }
@@ -267,7 +268,10 @@ struct Main: View {
         .alert("Vols esborrar \(m.sel.count) elements de \(m.user)?", isPresented: $ask) {
             Button("Cancel·la", role: .cancel) {}
             Button("Allibera espai", role: .destructive) { Task { await m.work(m.sel) } }
-        } message: { Text("S'esborraran definitivament fins a \(fmt(m.total)).") }
+        } message: {
+            let risky = Set(m.items.filter { m.sel.contains($0.id) && !$0.safe }.map(\.group)).sorted()
+            Text("S'esborraran definitivament fins a \(fmt(m.total))." + (risky.isEmpty ? "" : " Revisa-ho bé: has marcat elements opcionals de \(risky.joined(separator: ", "))."))
+        }
     }
 }
 
@@ -330,7 +334,7 @@ struct Headroom: App {
     let tick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     var body: some Scene {
         Window("Headroom", id: "main") { Main(m: m, x: x) }
-            .windowStyle(.hiddenTitleBar).defaultSize(width: 920, height: 620)
+            .windowStyle(.hiddenTitleBar).defaultSize(width: 1060, height: 640)
         MenuBarExtra { BarPanel(m: m, x: x) } label: {
             Label("\(m.free / 1_000_000_000) GB", systemImage: "internaldrive").labelStyle(.titleAndIcon)
                 .onReceive(tick) { _ in m.free = freeSpace() }
@@ -353,7 +357,7 @@ struct Headroom: App {
         w.orderOut(nil)
     }
     func item(_ g: String, _ n: String, _ s: Int64, _ safe: Bool = true, _ note: String = "") -> Item {
-        Item(id: g + n, group: g, name: n, kind: .path(URL(fileURLWithPath: "/inexistent")), size: s, safe: safe, note: note)
+        Item(id: g + n, group: g, name: n, kind: .path(URL(fileURLWithPath: "/inexistent")), size: s, safe: safe, note: note, modified: .now)
     }
     let a = Model(), x = Explorer()
     let vol = Volume(url: URL(fileURLWithPath: "/"), name: "Disc extern")
@@ -364,7 +368,7 @@ struct Headroom: App {
                item("Chrome", "Veu per a subtítols", 1_060_000_000, false, "es torna a baixar si cal"), item("Xcode", "Compilador clang", 323_000_000),
                item("Simuladors", "iOS 27.2 (24B8117)", 8_320_000_000, false), item("Paperera", "Untitled Project", 53_000, false, "irrecuperable")]
     a.sel = Set(a.items.filter(\.safe).map(\.id)); a.scanned = true; a.access = true
-    let size = NSSize(width: 920, height: 620)
+    let size = NSSize(width: 1060, height: 640)
     shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: false, "clar")
     shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: true, "fosc")
     shot(BarPanel(m: a, x: x), NSSize(width: 290, height: 190), dark: false, "menu")
@@ -373,9 +377,11 @@ struct Headroom: App {
         + [Entry(url: x.dir!.appendingPathComponent("copia.zip"), isDir: false, size: 12_000_000_000), Entry(url: x.dir!.appendingPathComponent("Documents"), isDir: true)]
     x.scanning = true; x.trash = [item("Paperera", "antic", 2_400_000_000, false)]
     shot(Main(m: a, x: x, live: false), size, dark: false, "extern")
+    x.volume = .system; x.dir = Volume.system.url.appendingPathComponent("Users")
+    shot(Main(m: a, x: x, live: false), NSSize(width: 960, height: 560), dark: true, "sistema")
     x.volume = nil
     a.access = false; a.messages = ["Chrome és obert: tanca'l i torna a analitzar per incloure'n els fitxers."]
     a.busy = true; a.count = 12_345; a.expected = 40_000; a.progress = Progress(dir: URL(fileURLWithPath: "/inexistent"))
-    shot(Main(m: a, x: x, live: false), NSSize(width: 860, height: 560), dark: false, "progres")
+    shot(Main(m: a, x: x, live: false), NSSize(width: 960, height: 560), dark: false, "progres")
 }
 #endif

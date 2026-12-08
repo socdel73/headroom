@@ -1,9 +1,15 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct Volume: Identifiable, Hashable, Sendable {
     let url: URL, name: String
     var id: String { url.path }
+    /// Volum de dades de macOS; la part segellada del sistema no s'hi veu ni es pot tocar.
+    static let system = Volume(url: URL(fileURLWithPath: "/System/Volumes/Data"), name: "Disc de sistema")
+    var isSystem: Bool { self == .system }
+    var trashBase: URL { isSystem ? home : url }
+    var trashDir: URL { isSystem ? home.appendingPathComponent(".Trash") : url.appendingPathComponent(".Trashes/\(getuid())") }
     var space: (total: Int64, free: Int64) {
         var s = statfs()
         guard statfs(url.path, &s) == 0 else { return (1, 0) }
@@ -48,16 +54,23 @@ func treeSize(_ u: URL) -> (size: Int64, partial: Bool)? {
 }
 
 struct Entry: Identifiable, Sendable {
-    let url: URL, isDir: Bool
+    let url: URL, isDir: Bool, name: String, kind: String
+    var modified: Date
     var size: Int64?
     var partial = false
     var id: String { url.path }
+    var sortSize: Int64 { size ?? -1 }   // el que encara no s'ha mesurat va al final
+    init(url: URL, isDir: Bool, size: Int64? = nil, modified: Date = .now) {
+        self.url = url; self.isDir = isDir; self.size = size; self.modified = modified
+        name = url.lastPathComponent
+        kind = isDir ? "Carpeta" : (url.pathExtension.isEmpty ? "Document" : UTType(filenameExtension: url.pathExtension)?.localizedDescription ?? url.pathExtension.uppercased())
+    }
 }
 
 /// Elements de la Paperera d'aquest usuari en un disc. La carpeta no pot ser cap enllaç.
-func trashItems(in volume: URL) -> [Item] {
-    let dir = volume.appendingPathComponent(".Trashes/\(getuid())")
-    guard allowed(dir, base: volume) else { return [] }
+func trashItems(in v: Volume) -> [Item] {
+    let dir = v.trashDir
+    guard allowed(dir, base: v.trashBase) else { return [] }
     return children(dir).filter { $0.lastPathComponent != ".DS_Store" }.map { u in
         let m: (Int64, Date, Int) = isLink(u) ? (0, Date(), 1) : measure(u)
         return Item(id: u.path, group: "Paperera", name: u.lastPathComponent, kind: .path(u), size: m.0, safe: false, note: "", count: m.2)
@@ -65,7 +78,7 @@ func trashItems(in volume: URL) -> [Item] {
 }
 
 /// Torna a llegir la Paperera i n'esborra només els elements confirmats.
-func emptyTrash(of volume: URL, confirmed: Set<String>, _ pr: Progress?) -> (Int, [String]) {
+func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (Int, [String]) {
     erase(confirmed, from: trashItems(in: volume), pr)
 }
 
@@ -88,7 +101,7 @@ func emptyTrash(of volume: URL, confirmed: Set<String>, _ pr: Progress?) -> (Int
 
     func reloadVolumes() async {
         volumes = await Task.detached { externalVolumes() }.value
-        if let v = volume, !volumes.contains(v) { choose(nil) }
+        if let v = volume, !v.isSystem, !volumes.contains(v) { choose(nil) }
     }
     func choose(_ v: Volume?) {
         guard progress == nil else { return }
@@ -99,7 +112,7 @@ func emptyTrash(of volume: URL, confirmed: Set<String>, _ pr: Progress?) -> (Int
     func loadTrash() {
         guard let v = volume else { return }
         Task {
-            let t = await Task.detached { trashItems(in: v.url) }.value
+            let t = await Task.detached { trashItems(in: v) }.value
             if volume == v { trash = t }
         }
     }
@@ -115,38 +128,37 @@ func emptyTrash(of volume: URL, confirmed: Set<String>, _ pr: Progress?) -> (Int
             let start: [Entry]? = await Task.detached {
                 guard let names = try? fm.contentsOfDirectory(atPath: u.path) else { return nil }
                 return names.compactMap { n in
+                    if u == Volume.system.url && n == "Volumes" { return nil }   // els altres discos
                     let c = u.appendingPathComponent(n)
                     var s = stat()
                     guard lstat(c.path, &s) == 0 else { return nil }
                     let type = s.st_mode & S_IFMT
-                    if type == S_IFDIR { return Entry(url: c, isDir: true) }
-                    return type == S_IFREG ? Entry(url: c, isDir: false, size: Int64(s.st_blocks) * 512) : nil
+                    let date = Date(timeIntervalSince1970: TimeInterval(s.st_mtimespec.tv_sec))
+                    if type == S_IFDIR { return Entry(url: c, isDir: true, modified: date) }
+                    return type == S_IFREG ? Entry(url: c, isDir: false, size: Int64(s.st_blocks) * 512, modified: date) : nil
                 }
             }.value
             if Task.isCancelled { return }
             guard let start else { scanning = false; problem = "No es pot llegir aquesta carpeta."; return }
-            entries = sorted(start)
+            entries = start
             for e in start where e.isDir {
                 let t = Task.detached { treeSize(e.url) }
                 let r = await withTaskCancellationHandler { await t.value } onCancel: { t.cancel() }
                 if Task.isCancelled { return }
                 if let r, let k = entries.firstIndex(where: { $0.id == e.id }) {
                     entries[k].size = r.size; entries[k].partial = r.partial
-                    entries = sorted(entries)
                 }
             }
             scanning = false
             cache[u.path] = entries
         }
     }
-    private func sorted(_ l: [Entry]) -> [Entry] { l.sorted { ($0.size ?? -1) > ($1.size ?? -1) } }
-
     func empty(_ confirmed: Set<String>) async {
         guard let v = volume, progress == nil, let pr = Progress.make() else { return }
         count = 0; stopping = false; progress = pr
         let before = v.space.free
         let poll = Task { while !Task.isCancelled { count = pr.read(); try? await Task.sleep(for: .milliseconds(500)) } }
-        let (n, errs) = await Task.detached { emptyTrash(of: v.url, confirmed: confirmed, pr) }.value
+        let (n, errs) = await Task.detached { emptyTrash(of: v, confirmed: confirmed, pr) }.value
         poll.cancel(); pr.remove(); progress = nil
         message = (["\(n) elements esborrats de la Paperera. Espai real guanyat: \(fmt(max(0, v.space.free - before)))."] + errs).joined(separator: " ")
         loadTrash()
@@ -159,6 +171,8 @@ struct ExplorerView: View {
     @ObservedObject var m: Model
     @State var ask = false
     @State var pending: [Item] = []
+    @State var order = [KeyPathComparator(\Entry.sortSize, order: .reverse)]
+    @State var selection: Entry.ID?
 
     var path: [URL] {
         guard let v = x.volume, var d = x.dir else { return [] }
@@ -166,27 +180,43 @@ struct ExplorerView: View {
         while d.path != v.url.path && d.path.hasPrefix(v.url.path + "/") { d = d.deletingLastPathComponent(); l.insert(d, at: 0) }
         return l
     }
-    func show(_ u: URL) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+    func show(_ u: URL) {
+        let root = Volume.system.url.path
+        let real = u.path.hasPrefix(root + "/") ? URL(fileURLWithPath: String(u.path.dropFirst(root.count))) : u
+        show(finder: fm.fileExists(atPath: real.path) ? real : u)
+    }
+    func show(finder u: URL) { NSWorkspace.shared.activateFileViewerSelecting([u]) }
 
-    func row(_ e: Entry, top: Int64) -> some View {
-        HStack(spacing: 10) {
-            Button { if e.isDir { x.go(e.url) } else { show(e.url) } } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: e.isDir ? "folder.fill" : "doc").foregroundStyle(Ink.action).frame(width: 22)
-                    Text(e.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    if let s = e.size {
-                        Capsule().fill(Ink.action.opacity(0.75)).frame(width: max(2, 110 * CGFloat(s) / CGFloat(max(top, 1))), height: 6)
-                            .frame(width: 110, alignment: .trailing).accessibilityHidden(true)
-                        Text(e.partial ? "≥ \(fmt(s))" : fmt(s)).monospacedDigit().frame(width: 92, alignment: .trailing)
-                            .help(e.partial ? "Hi ha carpetes que no es poden llegir" : "")
-                    } else { Text("Pendent").foregroundStyle(.secondary).frame(width: 92, alignment: .trailing) }
-                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary).opacity(e.isDir ? 1 : 0)
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            Button { show(e.url) } label: { Label("Mostra al Finder", systemImage: "magnifyingglass") }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Mostra al Finder")
-        }.padding(.vertical, 9)
+    func open(_ id: Entry.ID?) {
+        guard let e = x.entries.first(where: { $0.id == id }) else { return }
+        if e.isDir { x.go(e.url) } else { show(e.url) }
+    }
+
+    var table: some View {
+        let top = max(1, x.entries.map(\.sortSize).max() ?? 1)
+        return Table(x.entries.sorted(using: order), selection: $selection, sortOrder: $order) {
+            TableColumn("Nom", value: \.name, comparator: .localizedStandard) { e in
+                HStack(spacing: 8) {
+                    Image(systemName: e.isDir ? "folder.fill" : "doc").foregroundStyle(Ink.action).frame(width: 18)
+                    Text(e.name).lineLimit(1).truncationMode(.middle)
+                }.help(e.name)
+            }.width(min: 140, ideal: 190)
+            TableColumn("Mida", value: \.sortSize) { e in
+                SizeCell(size: e.size, top: top, partial: e.partial)
+            }.width(min: 120, ideal: 130)
+            TableColumn("Data de modificació", value: \.modified) { e in
+                Text(fmtDate(e.modified)).foregroundStyle(.secondary).lineLimit(1)
+            }.width(min: 110, ideal: 140)
+            TableColumn("Tipus", value: \.kind, comparator: .localizedStandard) { e in Text(e.kind).foregroundStyle(.secondary).lineLimit(1) }
+                .width(min: 70, ideal: 100)
+        }
+        .contextMenu(forSelectionType: Entry.ID.self) { ids in
+            if let id = ids.first, let e = x.entries.first(where: { $0.id == id }) {
+                if e.isDir { Button("Obre la carpeta") { open(id) } }
+                Button("Mostra al Finder") { show(e.url) }
+            }
+        } primaryAction: { open($0.first) }
+        .onChange(of: x.dir) { selection = nil }
     }
 
     var body: some View {
@@ -196,13 +226,16 @@ struct ExplorerView: View {
                 Spacer()
                 if x.scanning {
                     ProgressView().controlSize(.small)
-                    Text("Mesurant…").foregroundStyle(.secondary)
                     Button("Atura") { x.cancel() }
                 }
+                if x.volume?.isSystem == true { ModePicker(m: m, x: x) }
                 Toggle("Simulació", isOn: $m.simulate).toggleStyle(.checkbox).disabled(x.progress != nil).help("Mostra què s'esborraria, sense esborrar res")
                 Button { x.refresh() } label: { Label("Torna a analitzar", systemImage: "arrow.clockwise") }
                     .labelStyle(.iconOnly).disabled(x.progress != nil).help("Torna a analitzar (⌘R)").keyboardShortcut("r")
             }
+            HStack(spacing: 10) {
+            Button { if path.count > 1 { x.go(path[path.count - 2]) } } label: { Label("Carpeta superior", systemImage: "arrow.up") }
+                .labelStyle(.iconOnly).disabled(path.count < 2).help("Carpeta superior (⌘↑)").keyboardShortcut(.upArrow)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
                     ForEach(path, id: \.path) { u in
@@ -211,17 +244,14 @@ struct ExplorerView: View {
                             .buttonStyle(.plain).fontWeight(u == path.last ? .semibold : .regular).foregroundStyle(u == path.last ? .primary : .secondary)
                     }
                 }
-            }.frame(height: 18)
+            }.frame(height: 22)
+            Button("Mostra al Finder") { if let e = x.entries.first(where: { $0.id == selection }) { show(e.url) } }.disabled(selection == nil)
+            }
             if let t = x.message { Label(t, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             if x.entries.isEmpty && !x.scanning {
                 Text(x.problem ?? "Aquesta carpeta és buida.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        let top = x.entries.first?.size ?? 1
-                        ForEach(x.entries) { e in row(e, top: top); Divider() }
-                    }.padding(.trailing, 4)
-                }
+                table
             }
             HStack(spacing: 12) {
                 if x.progress != nil {
@@ -230,7 +260,7 @@ struct ExplorerView: View {
                     Spacer()
                     Button(x.stopping ? "Aturant…" : "Atura") { x.stop() }.disabled(x.stopping)
                 } else {
-                    Text("Per esborrar altres fitxers, obre'ls al Finder.").font(.callout).foregroundStyle(.secondary)
+                    Text("Fes doble clic per obrir una carpeta.").font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button(x.trash.isEmpty ? "Paperera buida" : "Buida la Paperera (\(fmt(x.trashSize)))…") {
                         if m.simulate { x.message = "Simulació: s'esborrarien \(x.trash.count) elements de la Paperera, fins a \(fmt(x.trashSize)). No s'ha esborrat res." }
@@ -243,5 +273,36 @@ struct ExplorerView: View {
             Button("Cancel·la", role: .cancel) {}
             Button("Buida la Paperera", role: .destructive) { let ids = Set(pending.map(\.id)); Task { await x.empty(ids) } }
         } message: { Text("S'esborraran definitivament \(pending.count) elements, fins a \(fmt(pending.reduce(0) { $0 + $1.size })).") }
+    }
+}
+
+func fmtDate(_ d: Date?) -> String {
+    d?.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(Locale(identifier: "ca_ES"))) ?? "—"
+}
+
+struct SizeCell: View {
+    let size: Int64?, top: Int64
+    var partial = false
+    var body: some View {
+        if let s = size {
+            HStack(spacing: 8) {
+                Capsule().fill(Ink.action.opacity(0.75)).frame(width: max(2, 44 * CGFloat(s) / CGFloat(max(top, 1))), height: 5)
+                    .frame(width: 44, alignment: .leading).accessibilityHidden(true)
+                Text(s == 0 ? "—" : partial ? "≥ \(fmt(s))" : fmt(s)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                    .help(partial ? "Hi ha carpetes que no es poden llegir" : "")
+            }
+        } else { Text("Pendent").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing) }
+    }
+}
+
+/// Només al disc de sistema: netejar o explorar.
+struct ModePicker: View {
+    @ObservedObject var m: Model
+    @ObservedObject var x: Explorer
+    var body: some View {
+        Picker("Vista", selection: Binding(get: { x.volume != nil }, set: { x.choose($0 ? .system : nil) })) {
+            Text("Neteja").tag(false)
+            Text("Explora").tag(true)
+        }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(m.busy || x.progress != nil)
     }
 }
