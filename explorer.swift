@@ -43,7 +43,10 @@ func treeSize(_ u: URL) -> (size: Int64, partial: Bool)? {
     var size: Int64 = 0, partial = false, n = 0
     while let e = fts_read(t) {
         n += 1
-        if n % 500 == 0 && Task.isCancelled { return nil }
+        if n % 500 == 0 {
+            if Task.isCancelled { return nil }
+            doing("Mesura \(String(cString: e.pointee.fts_path))")
+        }
         switch Int32(e.pointee.fts_info) {
         case FTS_DP: continue
         case FTS_DNR, FTS_ERR, FTS_NS: partial = true
@@ -124,7 +127,10 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
             if volume == v { trash = t ?? []; trashState = t == nil ? .denied : .ready }
         }
     }
-    func cancel() { job?.cancel(); scanning = false }
+    func cancel() {
+        if scanning { trace("Anàlisi de la carpeta aturada"); doing(nil) }
+        job?.cancel(); scanning = false
+    }
     func refresh() { cache = [:]; if let dir { go(dir) }; loadTrash() }
 
     func go(_ u: URL) {
@@ -132,6 +138,8 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
         dir = u; problem = nil
         if let c = cache[u.path] { entries = c; scanning = false; return }
         entries = []; scanning = true
+        trace("Analitza la carpeta \(u.path)")
+        let began = Date()
         job = Task {
             let start: [Entry]? = await Task.detached {
                 guard let names = try? fm.contentsOfDirectory(atPath: u.path) else { return nil }
@@ -147,9 +155,10 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
                 }
             }.value
             if Task.isCancelled { return }
-            guard let start else { scanning = false; problem = "No es pot llegir aquesta carpeta."; return }
+            guard let start else { scanning = false; problem = "No es pot llegir aquesta carpeta."; trace("No es pot llegir \(u.path)"); return }
             entries = start
             for e in start where e.isDir {
+                doing("Mesura \(e.url.path)")
                 let t = Task.detached { treeSize(e.url) }
                 let r = await withTaskCancellationHandler { await t.value } onCancel: { t.cancel() }
                 if Task.isCancelled { return }
@@ -159,6 +168,7 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
             }
             scanning = false
             cache[u.path] = entries
+            trace("Carpeta analitzada en \(Int(Date().timeIntervalSince(began).rounded())) s: \(u.path)"); doing(nil)
         }
     }
     func empty(_ confirmed: Set<String>) async {
@@ -275,7 +285,7 @@ struct ExplorerView: View {
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button(x.trashState == .denied ? "Paperera sense accés" : x.trashState == .reading ? "Llegint la Paperera…" : x.trash.isEmpty ? "Paperera buida" : "Buida la Paperera (\(fmt(x.trashSize)))…") {
-                        if m.simulate { x.message = "Simulació: s'esborrarien \(x.trash.count) elements de la Paperera, fins a \(fmt(x.trashSize)). No s'ha esborrat res." }
+                        if m.simulate { x.trash.forEach { trace("Simulació: s'esborraria \($0.id)") }; x.message = "Simulació: s'esborrarien \(x.trash.count) elements de la Paperera, fins a \(fmt(x.trashSize)). No s'ha esborrat res." }
                         else { pending = x.trash; ask = true }
                     }.disabled(x.trash.isEmpty)
                 }

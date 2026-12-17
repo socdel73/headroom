@@ -25,7 +25,7 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>studio.local.headroom</string>
 <key>CFBundleName</key><string>Headroom</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3.1</string>
+<key>CFBundleShortVersionString</key><string>1.4.1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSAppleEventsUsageDescription</key><string>Headroom demana al Finder que buidi la Paperera.</string>
 <key>NSHighResolutionCapable</key><true/>

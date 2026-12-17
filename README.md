@@ -28,6 +28,10 @@ Tria un disc a dalt a l'esquerra per veure quines carpetes ocupen més. Al disc 
 
 Des de l'explorador, Headroom només pot buidar la teva Paperera; la resta es gestiona des del Finder. No mostra els discos de xarxa, de Time Machine ni de només lectura.
 
+## Registre d'activitat
+
+A baix de la finestra hi ha sempre l'acció en curs. Prem «Registre» (⌘L) per veure què s'ha analitzat, omès, esborrat o fallat. Arrossega'n la vora superior per fer-lo més alt o més baix. El registre no es desa: es perd en sortir de l'app.
+
 ## Com et protegeix
 
 - No segueix enllaços simbòlics ni surt del disc de l'usuari.

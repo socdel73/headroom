@@ -129,9 +129,9 @@ struct CleanTable: View {
                         if !r.icon.isEmpty { Image(systemName: r.icon).foregroundStyle(Ink.action).frame(width: 18) }
                         Text(r.name).fontWeight(r.icon.isEmpty ? .regular : .semibold).lineLimit(1).truncationMode(.middle)
                     }.help(r.items.count == 1 ? r.items[0].id : r.name)
-                }.width(min: 190, ideal: 250)
+                }.width(min: 180, ideal: 200)
                 TableColumn("Mida", value: \.size) { r in SizeCell(size: r.size, top: top) }.width(min: 120, ideal: 130)
-                TableColumn("Data de modificació", value: \.sortDate) { r in Text(fmtDate(r.modified)).foregroundStyle(.secondary).lineLimit(1) }.width(min: 110, ideal: 135)
+                TableColumn("Data de modificació", value: \.sortDate) { r in Text(fmtDate(r.modified)).foregroundStyle(.secondary).lineLimit(1) }.width(min: 110, ideal: 120)
                 TableColumn("Si l'esborres", value: \.info, comparator: .localizedStandard) { r in Text(r.info).foregroundStyle(.secondary).lineLimit(1).help(r.info) }.width(min: 90, ideal: 170)
             } rows: {
                 ForEach(rows) { r in
@@ -147,6 +147,76 @@ struct CleanTable: View {
     }
 }
 
+/// Línia d'estat amb l'acció en curs i registre desplegable.
+struct ActivityBar: View {
+    var room: CGFloat = 640   // alçada de la finestra
+    @AppStorage("showLog") var open = false
+    @AppStorage("logHeight") var saved = 130.0
+    @State var start: Double?
+    /// Sempre deixa lloc per a la taula i els botons.
+    var height: Double { min(max(saved, 80), max(80, room - 400)) }
+    @State var lines: [LogLine] = []
+    @State var now: String?
+    @State var version = -1
+    static func line(_ l: LogLine) -> String { l.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(Locale(identifier: "ca_ES"))) + "  " + l.text }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().overlay {
+                if open {
+                    Capsule().fill(.tertiary).frame(width: 36, height: 4)
+                        .frame(maxWidth: .infinity).frame(height: 14).contentShape(Rectangle())
+                        .onContinuousHover { p in
+                            if case .active = p { NSCursor.resizeUpDown.set() } else if start == nil { NSCursor.arrow.set() }
+                        }
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { g in
+                                let from = start ?? height
+                                start = from
+                                saved = min(max(from - g.translation.height, 80), max(80, room - 400))
+                            }
+                            .onEnded { _ in start = nil; NSCursor.arrow.set() })
+                        .help("Arrossega per canviar l'alçada del registre")
+                        .accessibilityHidden(true)
+                }
+            }
+            HStack(spacing: 8) {
+                Button { open.toggle() } label: { Label("Registre", systemImage: open ? "chevron.down" : "chevron.right") }
+                    .buttonStyle(.plain).fontWeight(.medium).keyboardShortcut("l").help(open ? "Amaga el registre (⌘L)" : "Mostra el registre (⌘L)")
+                if now != nil { ProgressView().controlSize(.mini) }
+                Text(now ?? "Cap acció en curs").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(now ?? "")
+                Spacer(minLength: 8)
+                if open {
+                    Button("Copia") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(lines.map(Self.line).joined(separator: "\n"), forType: .string)
+                    }.disabled(lines.isEmpty)
+                    Button("Buida el registre") { Trace.shared.clear() }.disabled(lines.isEmpty)
+                }
+            }.font(.callout).controlSize(.small).frame(height: 20)
+            if open {
+                ScrollViewReader { p in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(lines) { l in Text(Self.line(l)).frame(maxWidth: .infinity, alignment: .leading).id(l.id) }
+                        }.font(.system(size: 11, design: .monospaced)).textSelection(.enabled).padding(8)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .onChange(of: lines.last?.id) { _, id in if let id { p.scrollTo(id, anchor: .bottom) } }
+                }
+                .frame(height: height)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+            }
+        }
+        .task {   // només consulta mentre la finestra és oberta
+            while !Task.isCancelled {
+                if let r = Trace.shared.read(since: version) { (lines, now, version) = r }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}
+
 struct Main: View {
     @ObservedObject var m: Model
     @ObservedObject var x: Explorer
@@ -154,6 +224,7 @@ struct Main: View {
     var openGroup: String?
     @State var ask = false
     @State var askTrash = false
+    @State var room: CGFloat = 640
 
     var header: some View {
         HStack(spacing: 10) {
@@ -237,7 +308,7 @@ struct Main: View {
     var body: some View {
         HStack(spacing: 0) {
             Side(m: m, x: x)
-            Group {
+            VStack(spacing: 12) {
                 if x.volume != nil { ExplorerView(x: x, m: m) } else {
                     VStack(alignment: .leading, spacing: 14) {
                         header
@@ -246,13 +317,15 @@ struct Main: View {
                         footer.frame(minHeight: 34)
                     }
                 }
+                ActivityBar(room: room)
             }
-            .padding(EdgeInsets(top: 34, leading: 28, bottom: 22, trailing: 24))
+            .padding(EdgeInsets(top: 34, leading: 28, bottom: 14, trailing: 24))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .ignoresSafeArea()
-        .frame(minWidth: 960, minHeight: 560)
+        .frame(minWidth: 880, minHeight: 500)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.access = hasDiskAccess() }
         .task { if live { await x.reloadVolumes() } }
         .task { if live && m.isMe { await m.work(nil) } }
@@ -400,9 +473,14 @@ struct Headroom: App {
         + [Entry(url: x.dir!.appendingPathComponent("copia.zip"), isDir: false, size: 12_000_000_000), Entry(url: x.dir!.appendingPathComponent("Documents"), isDir: true)]
     x.scanning = true; x.trashState = .ready; x.trash = [item("Paperera", "antic", 2_400_000_000, false)]
     shot(Main(m: a, x: x, live: false), size, dark: false, "extern")
+    UserDefaults.standard.register(defaults: ["showLog": true])
+    trace("Analitza els fitxers de mostra"); trace("Omet ~/Library/Caches/Exemple: l'app és oberta")
+    trace("Esborra ~/Library/Caches/Homebrew (fins a 42 MB)"); trace("  Esborrat: Homebrew"); doing("Mesura /Users/Shared")
     x.volume = .system; x.dir = Volume.system.url.appendingPathComponent("Users")
     shot(Main(m: a, x: x, live: false), NSSize(width: 960, height: 560), dark: true, "sistema")
+    shot(Main(m: a, x: x, live: false), NSSize(width: 880, height: 530), dark: false, "minim")
     x.volume = nil
+    shot(Main(m: a, x: x, live: false), NSSize(width: 880, height: 530), dark: false, "minim-neteja")
     a.access = false; a.messages = ["Chrome és obert: tanca'l i torna a analitzar per incloure'n els fitxers."]
     a.busy = true; a.count = 12_345; a.expected = 40_000; a.progress = Progress(dir: URL(fileURLWithPath: "/inexistent"))
     shot(Main(m: a, x: x, live: false), NSSize(width: 960, height: 560), dark: false, "progres")

@@ -30,6 +30,7 @@
 - **No activis el «hardened runtime» sense l'entitlement d'Apple Events**: podria deixar de funcionar el buidatge de la Paperera amb el Finder.
 - **Executada des de la Terminal, l'app hereta els permisos de la Terminal.** Que `--test` digui «Accés complet: true» no vol dir que l'app el tingui.
 - **`osascript` no transmet la sortida en directe.** El progrés i l'aturada d'un altre usuari van per una carpeta temporal.
+- **El registre no es desa**, perquè conté noms de fitxers. El d'un altre usuari passa per aquella carpeta amb permisos `622`: hi pot escriure, però només l'app el llegeix.
 
 ## Disseny
 

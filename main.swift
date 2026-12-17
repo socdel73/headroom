@@ -50,6 +50,41 @@ struct Report: Codable, Sendable {
     var items: [Item], warnings: [String], done: Int, errors: [String]
 }
 
+/// Registre d'activitat. Només és a la memòria: no es desa enlloc.
+/// El procés auxiliar l'escriu al fitxer de la carpeta compartida, i l'app el llegeix.
+struct LogLine: Identifiable, Sendable { let id: Int, date: Date, text: String }
+final class Trace: @unchecked Sendable {
+    static let shared = Trace()
+    private let lock = NSLock()
+    private var lines: [LogLine] = [], now: String?, next = 0, version = 0
+    var out: Progress?   // només al procés auxiliar
+    /// Una sola línia, amb rutes curtes i sense caràcters de control.
+    static func tidy(_ s: String) -> String {
+        let short = s.replacingOccurrences(of: "/System/Volumes/Data/", with: "/").replacingOccurrences(of: home.path + "/", with: "~/")
+        return String(String.UnicodeScalarView(short.unicodeScalars.prefix(1000).map { CharacterSet.controlCharacters.contains($0) ? " " : $0 }))
+    }
+    func add(_ s: String) {
+        let t = Trace.tidy(s)
+        if let out { out.append(t); return }
+        lock.lock(); defer { lock.unlock() }
+        lines.append(LogLine(id: next, date: Date(), text: t)); next += 1; version += 1
+        if lines.count > 2000 { lines.removeFirst(500) }
+    }
+    func set(_ s: String?) {
+        if out != nil { return }
+        let t = s.map(Trace.tidy)
+        lock.lock(); now = t; version += 1; lock.unlock()
+    }
+    func clear() { lock.lock(); lines = []; version += 1; lock.unlock() }
+    /// nil si no ha canviat res des de la versió indicada.
+    func read(since v: Int) -> (lines: [LogLine], now: String?, version: Int)? {
+        lock.lock(); defer { lock.unlock() }
+        return v == version ? nil : (lines, now, version)
+    }
+}
+func trace(_ s: String) { Trace.shared.add(s) }
+func doing(_ s: String?) { Trace.shared.set(s) }
+
 func run(_ args: [String], tool: String, err: FileHandle? = nil) -> (Int32, Data) {
     let p = Process(), out = Pipe()
     p.executableURL = URL(fileURLWithPath: tool)
@@ -141,8 +176,11 @@ func scan() -> (items: [Item], warnings: [String]) {
         return ([], ["\(u) té la sessió oberta: tanca-la abans de netejar."])
     }
     let live = Running()
+    trace("Analitza els fitxers de \(home.lastPathComponent)")
+    defer { trace("Anàlisi acabada: \(r.count) elements, fins a \(fmt(r.reduce(0) { $0 + $1.size }))"); doing(nil) }
     func add(_ g: String, _ u: URL, base: URL = home, safe: Bool, note: String = "", name: String? = nil, minAge: Double = 0, showClone: Bool = false) {
         guard allowed(u, base: base) else { return }
+        doing("Mesura \(u.path)")
         let (s, d, n) = measure(u)
         if minAge > 0 && Date().timeIntervalSince(d) < minAge * day { return }
         if s < 1_000_000 && g != "Paperera" { return }
@@ -160,7 +198,8 @@ func scan() -> (items: [Item], warnings: [String]) {
 
     for u in children(lib.appendingPathComponent("Caches")) {
         let n = u.lastPathComponent
-        if n.hasPrefix("com.apple.") || n.hasPrefix(".") || n == "CloudKit" || live.uses(n) { continue }
+        if n.hasPrefix("com.apple.") || n.hasPrefix(".") || n == "CloudKit" { continue }
+        if live.uses(n) { trace("Omet \(u.path): l'app és oberta"); continue }
         add("Memòries cau", u, safe: true)
     }
     if run(["-U", "\(getuid())", "-f", "_npx/"], tool: "/usr/bin/pgrep").0 == 0 {
@@ -205,6 +244,7 @@ func scan() -> (items: [Item], warnings: [String]) {
         }
     }
     if worker != nil { return (r.sorted { $0.size > $1.size }, w) }
+    doing("Consulta els simuladors")
     let (dc, dd) = simctl(["list", "devices", "-j"])
     if dc == 0, let j = try? JSONSerialization.jsonObject(with: dd) as? [String: Any], let groups = j["devices"] as? [String: [[String: Any]]] {
         for (rt, list) in groups {
@@ -246,14 +286,19 @@ func decode<T: Decodable>(_ t: T.Type, _ s: String) -> T? {
 func perform(_ user: Account, _ chosen: Set<String>?, _ pr: Progress?) -> Report? {
     if user.uid == getuid() {
         let (n, e) = chosen.map { clean($0, pr) } ?? (0, [])
+        if chosen != nil { trace("Torna a analitzar després de la neteja") }
         let s = scan()
         return Report(items: s.items, warnings: s.warnings, done: n, errors: e)
     }
     guard let exe = Bundle.main.executablePath else { return nil }
+    trace("Demana la contrasenya d'un administrador per \(chosen == nil ? "analitzar" : "netejar") \(user.id)")
+    doing("Treballa amb els permisos de \(user.id)")
+    defer { doing(nil) }
     let script = ["on run argv", "set c to \"\"", "repeat with a in argv", "set c to c & quoted form of (a as text) & space", "end repeat",
                   "return do shell script c with administrator privileges", "end run"].flatMap { ["-e", $0] }
     let extra = chosen.map { [encode($0)] + (pr.map { [$0.dir.path] } ?? []) } ?? []
     let (code, out) = run(script + [exe, "--worker", user.id] + extra, tool: "/usr/bin/osascript")
+    trace(code == 0 ? "Procés de \(user.id) acabat" : "Procés de \(user.id) no completat (codi \(code))")
     return code == 0 ? decode(Report.self, String(decoding: out, as: UTF8.self)) : nil
 }
 
@@ -261,12 +306,15 @@ func perform(_ user: Account, _ chosen: Set<String>?, _ pr: Progress?) -> Report
 struct Progress: Sendable {
     let dir: URL
     var file: URL { dir.appendingPathComponent("count") }
+    var logFile: URL { dir.appendingPathComponent("log") }
     var stopFile: URL { dir.appendingPathComponent("stop") }
     static func make() -> Progress? {
         let d = URL(fileURLWithPath: "/private/tmp/headroom-\(UUID().uuidString)")
         guard mkdir(d.path, 0o755) == 0, chmod(d.path, 0o755) == 0 else { return nil }
         let p = Progress(dir: d)
-        guard fm.createFile(atPath: p.file.path, contents: nil), chmod(p.file.path, 0o666) == 0 else { return nil }
+        guard fm.createFile(atPath: p.file.path, contents: nil), chmod(p.file.path, 0o666) == 0,
+              // Els altres usuaris hi poden escriure, però no llegir-lo: conté noms de fitxers.
+              fm.createFile(atPath: p.logFile.path, contents: nil, attributes: [.posixPermissions: 0o600]), chmod(p.logFile.path, 0o622) == 0 else { return nil }
         return p
     }
     var stopped: Bool { access(stopFile.path, F_OK) == 0 }
@@ -278,6 +326,21 @@ struct Progress: Sendable {
         let t = Array(String(format: "%020d", n).utf8)
         _ = pwrite(fd, t, t.count, 0)
         close(fd)
+    }
+    func append(_ line: String) {
+        let fd = open(logFile.path, O_WRONLY | O_APPEND | O_NOFOLLOW)
+        guard fd >= 0 else { return }
+        let t = Array((line + "\n").utf8)
+        _ = Darwin.write(fd, t, t.count)
+        close(fd)
+    }
+    /// Línies senceres escrites des de la posició indicada, que avança.
+    func lines(from pos: inout UInt64) -> [String] {
+        guard let h = try? FileHandle(forReadingFrom: logFile) else { return [] }
+        defer { try? h.close() }
+        guard (try? h.seek(toOffset: pos)) != nil, let d = try? h.read(upToCount: 4_000_000), let end = d.lastIndex(of: 10) else { return [] }
+        pos += UInt64(end - d.startIndex + 1)
+        return String(decoding: d[..<end], as: UTF8.self).components(separatedBy: "\n")
     }
     func remove() { try? fm.removeItem(at: dir) }
 }
@@ -302,6 +365,7 @@ func removeTree(_ u: URL, _ pr: Progress?, _ n: inout Int) -> Removal {
         if bad != 0 && errno != ENOENT {
             if fail == nil { fail = String(cString: strerror(errno)) }
         } else { n += 1 }
+        if n % 200 == 0 { doing("Esborra \(String(cString: e.pointee.fts_path))") }
         if n % 200 == 0, let pr {
             pr.write(n)
             if pr.stopped { return .stopped }
@@ -317,19 +381,29 @@ func erase(_ chosen: Set<String>, from now: [Item], _ pr: Progress?) -> (Int, [S
     var done = 0
     var errs: [String] = []
     let missing = chosen.subtracting(now.map(\.id)).count
-    if missing > 0 { errs.append("\(missing) elements omesos perquè ara estan en ús o han canviat.") }
+    defer { doing(nil) }
+    if missing > 0 { trace("Omet \(missing) elements: estan en ús o han canviat"); errs.append("\(missing) elements omesos perquè ara estan en ús o han canviat.") }
     for i in now where chosen.contains(i.id) {
         if pr?.stopped == true { errs.append("Aturat a petició teva."); break }
+        let before = done, failed = errs.count
+        defer {
+            if done > before { trace("  Esborrat: \(i.name)") }
+            else if errs.count > failed { trace("  Error: \(errs.last ?? i.name)") }
+            else { trace("  Aturat a mig esborrar: \(i.name)") }
+        }
         switch i.kind {
         case .path(let u):
+            trace("Esborra \(u.path) (fins a \(fmt(i.size)))"); doing("Esborra \(u.path)")
             switch removeTree(u, pr, &n) {
             case .ok: done += 1
             case .stopped: break
             case .failed(let m): errs.append("\(i.name): \(m)")
             }
         case .device(let k):
+            trace("Executa simctl delete \(k) (\(i.name))"); doing("Esborra \(i.name)")
             if simctl(["delete", k]).0 == 0 { done += 1 } else { errs.append("\(i.name): no s'ha pogut esborrar") }
         case .runtime(let k):
+            trace("Executa simctl runtime delete \(k) (\(i.name))"); doing("Esborra \(i.name)")
             if simctl(["runtime", "delete", k]).0 == 0 { done += 1 } else { errs.append("\(i.name): no s'ha pogut esborrar") }
         }
     }
@@ -376,7 +450,10 @@ func askAdmin(_ why: String) -> Bool {
 }
 func approved(risky: Bool) async -> Bool {
     guard risky, UserDefaults.standard.bool(forKey: lockKey) else { return true }
-    return await Task.detached { askAdmin("Headroom vol esborrar definitivament elements delicats.") }.value
+    trace("Demana la contrasenya d'un administrador"); doing("Espera la contrasenya")
+    let ok = await Task.detached { askAdmin("Headroom vol esborrar definitivament elements delicats.") }.value
+    trace(ok ? "Contrasenya acceptada" : "Contrasenya no acceptada: no s'esborra res"); doing(nil)
+    return ok
 }
 let refused = "Cal la contrasenya d'un administrador. No s'ha esborrat res."
 
@@ -416,6 +493,7 @@ let refused = "Cal la contrasenya d'un administrador. No s'ha esborrat res."
     }
     func simulateNow() {
         let n = items.filter { sel.contains($0.id) }.count
+        for i in items where sel.contains(i.id) { trace("Simulació: s'esborraria \(i.id) (fins a \(fmt(i.size)))") }
         messages = ["Simulació: s'esborrarien \(n) elements, fins a \(fmt(total)). No s'ha esborrat res."]
     }
     @Published var access = hasDiskAccess()
@@ -435,9 +513,11 @@ let refused = "Cal la contrasenya d'un administrador. No s'ha esborrat res."
         busy = true
         guard await approved(risky: true) else { busy = false; messages = [refused]; return }
         let before = freeSpace()
+        trace("Demana al Finder que buidi la Paperera"); doing("El Finder buida la Paperera")
         let ok = await Task.detached {
             run(["-e", "with timeout of 3600 seconds", "-e", "tell application \"Finder\" to empty trash", "-e", "end timeout"], tool: "/usr/bin/osascript").0 == 0
         }.value
+        trace(ok ? "El Finder ha buidat la Paperera" : "El Finder no ha buidat la Paperera"); doing(nil)
         busy = false
         let gain = max(0, freeSpace() - before)
         await work(nil)
@@ -457,9 +537,10 @@ let refused = "Cal la contrasenya d'un administrador. No s'ha esborrat res."
         let before = freeSpace()
         count = 0; stopping = false; progress = pr
         expected = chosen.map { c in items.filter { c.contains($0.id) }.reduce(0) { $0 + $1.count } } ?? 0
-        let poll = pr.map { p in Task { while !Task.isCancelled { count = p.read(); try? await Task.sleep(for: .milliseconds(500)) } } }
+        var pos: UInt64 = 0
+        let poll = pr.map { p in Task { while !Task.isCancelled { count = p.read(); p.lines(from: &pos).forEach(trace); try? await Task.sleep(for: .milliseconds(500)) } } }
         let rep = await Task.detached { perform(acc, chosen, pr) }.value
-        poll?.cancel(); pr?.remove(); progress = nil; access = hasDiskAccess()
+        poll?.cancel(); pr?.lines(from: &pos).forEach(trace); pr?.remove(); progress = nil; access = hasDiskAccess()
         free = freeSpace(); busy = false
         guard let rep else {
             items = []; sel = []; scanned = false
@@ -478,7 +559,9 @@ if worker != nil {
     if CommandLine.arguments.count >= 4 {
         guard let c = decode(Set<String>.self, CommandLine.arguments[3]) else { exit(4) }
         let a = CommandLine.arguments
-        (rep.done, rep.errors) = clean(c, a.count >= 5 ? Progress(dir: URL(fileURLWithPath: a[4])) : nil)
+        let pr = a.count >= 5 ? Progress(dir: URL(fileURLWithPath: a[4])) : nil
+        Trace.shared.out = pr
+        (rep.done, rep.errors) = clean(c, pr)
     }
     (rep.items, rep.warnings) = scan()
     print(encode(rep))
@@ -565,6 +648,16 @@ if worker != nil {
     precondition(!isRisky([x.id], in: [x, risky]) && isRisky([x.id, "r"], in: [x, risky]) && isRisky(["?"], in: [x]))
     let ts = treeSize(real)!
     precondition(ts.size >= 10000 && !ts.partial)
+    // Registre: una línia per acció, rutes curtes, i els altres usuaris no el poden llegir.
+    precondition(Trace.tidy("Esborra \(home.path)/a\nb") == "Esborra ~/a b")
+    var pos: UInt64 = 0
+    pr.append("u"); pr.append("dos")
+    precondition(pr.lines(from: &pos) == ["u", "dos"] && pr.lines(from: &pos).isEmpty)
+    pr.append("tres")
+    precondition(pr.lines(from: &pos) == ["tres"])
+    var ls = stat()
+    precondition(lstat(pr.logFile.path, &ls) == 0 && ls.st_mode & 0o777 == 0o622)
+    precondition(Trace.shared.read(since: -1)!.lines.contains { $0.text.hasPrefix("Esborra ") })
     pr.remove()
     try! fm.removeItem(at: b)
     print("Accés complet:", hasDiskAccess())
