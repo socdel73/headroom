@@ -1,6 +1,6 @@
 # Estat
 
-Actualitzat: 17 de desembre de 2026. Versió 1.4.1 (beta), sense publicar; instal·lada, la 1.4, repositori privat.
+Actualitzat: 17 de desembre de 2026. Versió 1.4.1 (beta), instal·lada i sense publicar, repositori privat.
 
 ## Fet
 
