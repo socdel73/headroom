@@ -1,6 +1,6 @@
 # Estat
 
-Actualitzat: 17 de desembre de 2026. Versió 1.4.1 (beta), instal·lada i sense publicar, repositori privat.
+Actualitzat: 17 de desembre de 2026. Versió 1.4.1 (beta), instal·lada i publicada com a prerelease `v1.4.1`. Repositori privat.
 
 ## Fet
 
@@ -30,6 +30,6 @@ Actualitzat: 17 de desembre de 2026. Versió 1.4.1 (beta), instal·lada i sense 
 
 ## Següent
 
-- [ ] Publicar com a beta, amb el DMG en una release.
+- [ ] Decidir si el repositori passa a públic: mentre sigui privat, només els convidats poden baixar el DMG.
 - [ ] Traducció a l'anglès.
 - [ ] Certificat Developer ID i notarització (opcional).
