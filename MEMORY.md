@@ -13,6 +13,7 @@
 - **Centenars de milers de fitxers petits triguen minuts.** Sense progrés, l'app sembla penjada.
 - **Les memòries cau dels contenidors surten desmarcades** (menys Safari): algunes apps hi guarden contingut baixat.
 - **Les apps obertes es detecten per nom i identificador.** És prudent, però no veu tots els processos de Terminal. `npx` es comprova a part perquè el poden fer servir servidors MCP.
+- **La contrasenya per als elements delicats és una protecció contra errors, no de seguretat.** Només comprova l'administrador: l'esborrat continua fent-se amb els permisos de l'usuari, mai com a root.
 
 ## Explorador
 

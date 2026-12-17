@@ -1,6 +1,6 @@
 # Estat
 
-Actualitzat: 8 de desembre de 2026. Versió 1.3 (beta), repositori privat.
+Actualitzat: 17 de desembre de 2026. Versió 1.3.1 (beta), instal·lada i sense publicar, repositori privat.
 
 ## Fet
 
@@ -8,6 +8,8 @@ Actualitzat: 8 de desembre de 2026. Versió 1.3 (beta), repositori privat.
 - Usuaris separats. Cal contrasenya d'administrador per als altres usuaris.
 - Neteja en taula ordenable, amb categories desplegables.
 - Explorador del disc de sistema i dels externs en taula ordenable per nom, mida, data i tipus, amb buidatge de la Paperera de cada disc.
+- Contrasenya d'administrador opcional per als elements delicats (desactivada per defecte).
+- ⌘Q a mitja neteja demana si es vol aturar; la Paperera il·legible ja no surt com a buida; les mides s'actualitzen després de buidar-la.
 - Finestra nova, icona i panell a la barra superior.
 - Binari universal per a macOS 14 o posterior, i DMG amb signatura anònima.
 
@@ -27,6 +29,8 @@ Actualitzat: 8 de desembre de 2026. Versió 1.3 (beta), repositori privat.
 - [ ] Connectar i expulsar un disc amb l'app oberta.
 - [ ] Temps d'anàlisi d'un disc gran.
 - [ ] Obertura en iniciar sessió.
+- [ ] Contrasenya dels elements delicats: acceptar-la, cancel·lar-la i desactivar l'opció.
+- [ ] ⌘Q a mitja neteja, també amb un altre usuari.
 
 ## Següent
 

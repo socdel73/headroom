@@ -347,7 +347,58 @@ func hasDiskAccess() -> Bool {
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!)
 }
 
+/// Opció de l'usuari: demana un administrador abans d'esborrar res que no vingui marcat per defecte.
+/// Evita errors, però no és una barrera de seguretat: el Finder pot esborrar els mateixos fitxers.
+let lockKey = "adminForRisky"
+func isRisky(_ chosen: Set<String>, in items: [Item]) -> Bool {
+    !chosen.isSubset(of: Set(items.filter(\.safe).map(\.id)))
+}
+
+/// Només comprova la contrasenya d'un administrador; no executa res com a root ni en conserva el permís.
+func askAdmin(_ why: String) -> Bool {
+    var ref: AuthorizationRef?
+    guard AuthorizationCreate(nil, nil, [], &ref) == errAuthorizationSuccess, let ref else { return false }
+    defer { AuthorizationFree(ref, [.destroyRights]) }
+    return "system.privilege.admin".withCString { right in
+        kAuthorizationEnvironmentPrompt.withCString { key in
+            why.withCString { text in
+                var item = AuthorizationItem(name: right, valueLength: 0, value: nil, flags: 0)
+                var prompt = AuthorizationItem(name: key, valueLength: strlen(text), value: UnsafeMutableRawPointer(mutating: text), flags: 0)
+                return withUnsafeMutablePointer(to: &item) { i in
+                    withUnsafeMutablePointer(to: &prompt) { p in
+                        var rights = AuthorizationRights(count: 1, items: i), env = AuthorizationEnvironment(count: 1, items: p)
+                        return AuthorizationCopyRights(ref, &rights, &env, [.interactionAllowed, .extendRights], nil) == errAuthorizationSuccess
+                    }
+                }
+            }
+        }
+    }
+}
+func approved(risky: Bool) async -> Bool {
+    guard risky, UserDefaults.standard.bool(forKey: lockKey) else { return true }
+    return await Task.detached { askAdmin("Headroom vol esborrar definitivament elements delicats.") }.value
+}
+let refused = "Cal la contrasenya d'un administrador. No s'ha esborrat res."
+
 @MainActor final class Model: ObservableObject {
+    static let shared = Model()
+    @Published private(set) var lock = UserDefaults.standard.bool(forKey: lockKey)
+    /// Activar-la és lliure; desactivar-la també demana un administrador.
+    func setLock(_ on: Bool) async {
+        if !on {
+            guard await Task.detached(operation: { askAdmin("Headroom vol deixar de demanar la contrasenya per als elements delicats.") }).value else { return }
+        }
+        UserDefaults.standard.set(on, forKey: lockKey)
+        lock = on
+    }
+    /// Treu de la taula el que s'ha esborrat de la Paperera des de l'explorador.
+    func forgetErasedTrash() {
+        free = freeSpace()
+        guard isMe else { return }   // els fitxers d'un altre usuari no es veuen, però hi són
+        let gone = Set(items.filter { $0.group == "Paperera" && device(URL(fileURLWithPath: $0.id)) == nil }.map(\.id))
+        items.removeAll { gone.contains($0.id) }
+        sel.subtract(gone)
+    }
     @Published var items: [Item] = []
     @Published var sel: Set<String> = []
     @Published var busy = false
@@ -382,6 +433,7 @@ func hasDiskAccess() -> Bool {
     func emptyTrash() async {
         guard isMe, !busy, !simulate else { return }
         busy = true
+        guard await approved(risky: true) else { busy = false; messages = [refused]; return }
         let before = freeSpace()
         let ok = await Task.detached {
             run(["-e", "with timeout of 3600 seconds", "-e", "tell application \"Finder\" to empty trash", "-e", "end timeout"], tool: "/usr/bin/osascript").0 == 0
@@ -394,12 +446,14 @@ func hasDiskAccess() -> Bool {
     }
     func work(_ chosen: Set<String>?) async {
         guard let acc = account, !busy, chosen == nil || !simulate else { return }
+        busy = true
+        // Per a un altre usuari, macOS ja demana sempre la contrasenya.
+        if let chosen, isMe, !(await approved(risky: isRisky(chosen, in: items))) { busy = false; messages = [refused]; return }
         var pr: Progress?
         if chosen != nil {
             pr = Progress.make()
-            guard pr != nil else { messages = ["No s'ha pogut preparar la neteja. No s'ha esborrat res."]; return }
+            guard pr != nil else { busy = false; messages = ["No s'ha pogut preparar la neteja. No s'ha esborrat res."]; return }
         }
-        busy = true
         let before = freeSpace()
         count = 0; stopping = false; progress = pr
         expected = chosen.map { c in items.filter { c.contains($0.id) }.reduce(0) { $0 + $1.count } } ?? 0
@@ -500,6 +554,15 @@ if worker != nil {
     try! fm.createDirectory(at: fake, withIntermediateDirectories: true)
     try! fm.createSymbolicLink(at: fake.appendingPathComponent(".Trashes"), withDestinationURL: vol.url.appendingPathComponent(".Trashes"))
     precondition(trashItems(in: Volume(url: fake, name: "fals")).isEmpty)
+    // Una Paperera que no existeix és buida; una que no es pot llegir, no.
+    precondition(readTrash(in: Volume(url: real, name: "real"))?.isEmpty == true)
+    chmod(bin.path, 0)
+    precondition(readTrash(in: vol) == nil && trashItems(in: vol).isEmpty)
+    chmod(bin.path, 0o755)
+    precondition(readTrash(in: vol)?.count == 1)
+    // Només els elements que no venen marcats per defecte, o desconeguts, són delicats.
+    let risky = Item(id: "r", group: "g", name: "r", kind: .device("r"), size: 1, safe: false, note: "")
+    precondition(!isRisky([x.id], in: [x, risky]) && isRisky([x.id, "r"], in: [x, risky]) && isRisky(["?"], in: [x]))
     let ts = treeSize(real)!
     precondition(ts.size >= 10000 && !ts.partial)
     pr.remove()

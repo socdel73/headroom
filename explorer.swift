@@ -67,15 +67,19 @@ struct Entry: Identifiable, Sendable {
     }
 }
 
-/// Elements de la Paperera d'aquest usuari en un disc. La carpeta no pot ser cap enllaç.
-func trashItems(in v: Volume) -> [Item] {
+/// Elements de la Paperera d'aquest usuari en un disc; nil si no es pot llegir. La carpeta no pot ser cap enllaç.
+func readTrash(in v: Volume) -> [Item]? {
     let dir = v.trashDir
-    guard allowed(dir, base: v.trashBase) else { return [] }
-    return children(dir).filter { $0.lastPathComponent != ".DS_Store" }.map { u in
+    var s = stat()
+    if lstat(dir.path, &s) != 0 && errno == ENOENT { return [] }
+    guard allowed(dir, base: v.trashBase), let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return nil }
+    return names.filter { $0 != ".DS_Store" }.map { dir.appendingPathComponent($0) }.map { u in
         let m: (Int64, Date, Int) = isLink(u) ? (0, Date(), 1) : measure(u)
         return Item(id: u.path, group: "Paperera", name: u.lastPathComponent, kind: .path(u), size: m.0, safe: false, note: "", count: m.2)
     }
 }
+
+func trashItems(in v: Volume) -> [Item] { readTrash(in: v) ?? [] }
 
 /// Torna a llegir la Paperera i n'esborra només els elements confirmats.
 func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (Int, [String]) {
@@ -83,6 +87,9 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
 }
 
 @MainActor final class Explorer: ObservableObject {
+    static let shared = Explorer()
+    enum TrashState { case reading, ready, denied }
+    @Published var trashState = TrashState.reading
     @Published var volumes: [Volume] = []
     @Published var volume: Volume?
     @Published var dir: URL?
@@ -111,9 +118,10 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
     }
     func loadTrash() {
         guard let v = volume else { return }
+        trash = []; trashState = .reading
         Task {
-            let t = await Task.detached { trashItems(in: v) }.value
-            if volume == v { trash = t }
+            let t = await Task.detached { readTrash(in: v) }.value
+            if volume == v { trash = t ?? []; trashState = t == nil ? .denied : .ready }
         }
     }
     func cancel() { job?.cancel(); scanning = false }
@@ -156,12 +164,15 @@ func emptyTrash(of volume: Volume, confirmed: Set<String>, _ pr: Progress?) -> (
     func empty(_ confirmed: Set<String>) async {
         guard let v = volume, progress == nil, let pr = Progress.make() else { return }
         count = 0; stopping = false; progress = pr
+        guard await approved(risky: true) else { pr.remove(); progress = nil; message = refused; return }
         let before = v.space.free
         let poll = Task { while !Task.isCancelled { count = pr.read(); try? await Task.sleep(for: .milliseconds(500)) } }
         let (n, errs) = await Task.detached { emptyTrash(of: v, confirmed: confirmed, pr) }.value
         poll.cancel(); pr.remove(); progress = nil
         message = (["\(n) elements esborrats de la Paperera. Espai real guanyat: \(fmt(max(0, v.space.free - before)))."] + errs).joined(separator: " ")
-        loadTrash()
+        // Les mides han canviat. Si la carpeta oberta era a la Paperera, torna a l'arrel.
+        if let d = dir, device(d) == nil { dir = v.url }
+        refresh()
     }
     func stop() { progress?.stop(); stopping = true }
 }
@@ -260,9 +271,10 @@ struct ExplorerView: View {
                     Spacer()
                     Button(x.stopping ? "Aturant…" : "Atura") { x.stop() }.disabled(x.stopping)
                 } else {
-                    Text("Fes doble clic per obrir una carpeta.").font(.callout).foregroundStyle(.secondary)
+                    Text(x.trashState == .denied ? "No es pot llegir la Paperera. Comprova l'accés complet al disc." : "Fes doble clic per obrir una carpeta.")
+                        .font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button(x.trash.isEmpty ? "Paperera buida" : "Buida la Paperera (\(fmt(x.trashSize)))…") {
+                    Button(x.trashState == .denied ? "Paperera sense accés" : x.trashState == .reading ? "Llegint la Paperera…" : x.trash.isEmpty ? "Paperera buida" : "Buida la Paperera (\(fmt(x.trashSize)))…") {
                         if m.simulate { x.message = "Simulació: s'esborrarien \(x.trash.count) elements de la Paperera, fins a \(fmt(x.trashSize)). No s'ha esborrat res." }
                         else { pending = x.trash; ask = true }
                     }.disabled(x.trash.isEmpty)
@@ -271,10 +283,12 @@ struct ExplorerView: View {
         }
         .alert("Vols buidar la Paperera de \(x.volume?.name ?? "")?", isPresented: $ask) {
             Button("Cancel·la", role: .cancel) {}
-            Button("Buida la Paperera", role: .destructive) { let ids = Set(pending.map(\.id)); Task { await x.empty(ids) } }
-        } message: { Text("S'esborraran definitivament \(pending.count) elements, fins a \(fmt(pending.reduce(0) { $0 + $1.size })).") }
+            Button("Buida la Paperera", role: .destructive) { let ids = Set(pending.map(\.id)); Task { await x.empty(ids); m.forgetErasedTrash() } }
+        } message: { Text("S'esborraran definitivament \(pending.count) elements, fins a \(fmt(pending.reduce(0) { $0 + $1.size }))." + (m.lock ? adminNote : "")) }
     }
 }
+
+let adminNote = " Caldrà la contrasenya d'un administrador."
 
 func fmtDate(_ d: Date?) -> String {
     d?.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(Locale(identifier: "ca_ES"))) ?? "—"

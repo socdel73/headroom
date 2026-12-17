@@ -33,6 +33,8 @@ Des de l'explorador, Headroom només pot buidar la teva Paperera; la resta es ge
 - No segueix enllaços simbòlics ni surt del disc de l'usuari.
 - Omet les apps obertes que detecta i ho torna a comprovar abans d'esborrar. No detecta tots els processos de Terminal.
 - Per netejar un altre usuari demana la contrasenya d'un administrador i tot seguit actua només amb els permisos d'aquell usuari, si no té la sessió oberta.
+- Opcionalment, demana la contrasenya d'un administrador abans d'esborrar la Paperera o res que no vingui marcat per defecte. S'activa al panell de la barra superior. Evita errors, però no impedeix esborrar els mateixos fitxers des del Finder.
+- No esborra fitxers del sistema.
 - No envia dades enlloc.
 
 ## Instal·lació

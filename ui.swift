@@ -264,19 +264,39 @@ struct Main: View {
         .alert("Vols buidar tota la Paperera?", isPresented: $askTrash) {
             Button("Cancel·la", role: .cancel) {}
             Button("Buida la Paperera", role: .destructive) { Task { await m.emptyTrash() } }
-        } message: { Text("S'esborrarà definitivament tot el que hi ha, inclosa la Paperera dels discos externs connectats.") }
+        } message: { Text("S'esborrarà definitivament tot el que hi ha, inclosa la Paperera dels discos externs connectats." + (m.lock ? adminNote : "")) }
         .alert("Vols esborrar \(m.sel.count) elements de \(m.user)?", isPresented: $ask) {
             Button("Cancel·la", role: .cancel) {}
             Button("Allibera espai", role: .destructive) { Task { await m.work(m.sel) } }
         } message: {
             let risky = Set(m.items.filter { m.sel.contains($0.id) && !$0.safe }.map(\.group)).sorted()
-            Text("S'esborraran definitivament fins a \(fmt(m.total))." + (risky.isEmpty ? "" : " Revisa-ho bé: has marcat elements opcionals de \(risky.joined(separator: ", "))."))
+            Text("S'esborraran definitivament fins a \(fmt(m.total))." + (risky.isEmpty ? "" : " Revisa-ho bé: has marcat elements opcionals de \(risky.joined(separator: ", "))." + (m.lock && m.isMe ? adminNote : "")))
         }
     }
 }
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+    /// ⌘Q a mitja neteja: sense això, la d'un altre usuari continuaria sense poder-la aturar.
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        let m = Model.shared, x = Explorer.shared
+        func erasing() -> Bool { m.progress != nil || x.progress != nil }
+        guard erasing() else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Hi ha una neteja en marxa"
+        alert.informativeText = "Headroom l'aturarà abans de sortir. El que ja s'ha esborrat no es pot recuperar."
+        alert.addButton(withTitle: "Continua la neteja")
+        alert.addButton(withTitle: "Atura i surt")
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        guard erasing() else { return .terminateNow }
+        if m.progress != nil { m.stop() }
+        if x.progress != nil { x.stop() }
+        Task { @MainActor in
+            while erasing() { try? await Task.sleep(for: .milliseconds(200)) }
+            NSApp.terminate(nil)
+        }
+        return .terminateCancel
+    }
     func applicationDidFinishLaunching(_ n: Notification) {
         // En iniciar sessió, només la icona de la barra superior.
         let e = NSAppleEventManager.shared().currentAppleEvent
@@ -313,6 +333,9 @@ struct BarPanel: View {
                 dismiss()
             } label: { Text("Obre Headroom").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent).tint(Ink.action).controlSize(.large)
+            Toggle("Contrasenya per als elements delicats", isOn: Binding(get: { m.lock }, set: { on in Task { await m.setLock(on) } }))
+                .toggleStyle(.checkbox).disabled(m.busy || x.progress != nil)
+                .help("Demana un administrador abans d'esborrar la Paperera o res que no vingui marcat per defecte")
             HStack {
                 Toggle("Obre en iniciar sessió", isOn: Binding(get: { login }, set: { on in
                     do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
@@ -329,8 +352,8 @@ struct BarPanel: View {
 
 struct Headroom: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
-    @StateObject var m = Model()
-    @StateObject var x = Explorer()
+    @StateObject var m = Model.shared
+    @StateObject var x = Explorer.shared
     let tick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     var body: some Scene {
         Window("Headroom", id: "main") { Main(m: m, x: x) }
@@ -371,11 +394,11 @@ struct Headroom: App {
     let size = NSSize(width: 1060, height: 640)
     shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: false, "clar")
     shot(Main(m: a, x: x, live: false, openGroup: "Chrome"), size, dark: true, "fosc")
-    shot(BarPanel(m: a, x: x), NSSize(width: 290, height: 190), dark: false, "menu")
+    shot(BarPanel(m: a, x: x), NSSize(width: 290, height: 220), dark: false, "menu")
     x.volume = vol; x.dir = vol.url.appendingPathComponent("Arxiu")
     x.entries = [("Vídeos", 412_000_000_000), ("Fotos", 233_000_000_000), ("Projectes", 88_000_000_000), ("Música", 41_000_000_000)].map { Entry(url: x.dir!.appendingPathComponent($0.0), isDir: true, size: $0.1) }
         + [Entry(url: x.dir!.appendingPathComponent("copia.zip"), isDir: false, size: 12_000_000_000), Entry(url: x.dir!.appendingPathComponent("Documents"), isDir: true)]
-    x.scanning = true; x.trash = [item("Paperera", "antic", 2_400_000_000, false)]
+    x.scanning = true; x.trashState = .ready; x.trash = [item("Paperera", "antic", 2_400_000_000, false)]
     shot(Main(m: a, x: x, live: false), size, dark: false, "extern")
     x.volume = .system; x.dir = Volume.system.url.appendingPathComponent("Users")
     shot(Main(m: a, x: x, live: false), NSSize(width: 960, height: 560), dark: true, "sistema")
